@@ -17,6 +17,8 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
 
-Audio output uses the Windows waveOut device at 48 kHz stereo. Select the desired output device as the Windows default before launching the app.
+Audio output uses the Windows waveOut device at 48 kHz stereo. The standalone uses a dedicated render worker and requests MMCSS "Pro Audio" scheduling where Windows allows it. Select the desired output device as the Windows default before launching the app.
+
+When the app closes, it writes `AudioDiagnostics.csv` beside the executable (falling back to the Windows temporary directory if the app folder is not writable). The report separates WinMM callback execution time, 512-frame render-worker time, minimum queued-buffer depth, callback-to-refill latency and MMCSS status. Refill latency above one buffer period is a scheduling warning estimate, not a hardware-underrun count.
 
 The standalone currently supports Windows x64. It shares the measured piano voice engine and DSP with the VST3 build.

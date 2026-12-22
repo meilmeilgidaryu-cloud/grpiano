@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <mmsystem.h>
+#include <avrt.h>
 #include <commctrl.h>
 
 #include "src/engine/Piano.h"
@@ -17,6 +18,7 @@
 #include <cwchar>
 #include <cstdint>
 #include <fstream>
+#include <filesystem>
 #include <iomanip>
 #include <memory>
 #include <iterator>
@@ -307,8 +309,11 @@ struct Slider {
 };
 
 class App {
+    static constexpr size_t kAudioDiagnosticSampleCapacity = 32768;
+
 public:
     App() : renderer(std::make_unique<PianoRenderer>(commands)) {
+        QueryPerformanceFrequency(&performanceFrequency);
         sliderData = {{
             {2001, kBrightness, L"Brightness", nullptr, nullptr, 50},
             {2002, kWarmth, L"Warmth", nullptr, nullptr, 65},
@@ -656,6 +661,8 @@ private:
     }
 
     void startAudio() {
+        resetAudioDiagnostics();
+        audioError.store(MMSYSERR_NOERROR, std::memory_order_release);
         audioWakeEvent.store(CreateEventW(nullptr, FALSE, FALSE, nullptr),
                              std::memory_order_release);
         if (audioWakeEvent.load(std::memory_order_acquire) == nullptr) {
@@ -683,6 +690,7 @@ private:
             setStatus(L"Could not open Windows audio output");
             return;
         }
+        audioSessionStarted = true;
 
         audioBufferPrepared.fill(false);
         completedBufferMask.store(0, std::memory_order_release);
@@ -723,34 +731,102 @@ private:
         if (message != WOM_DONE)
             return;
         auto* self = reinterpret_cast<App*>(instance);
-        if (self != nullptr)
-            self->onAudioBufferDone(reinterpret_cast<WAVEHDR*>(parameter1));
+        if (self == nullptr)
+            return;
+
+        LARGE_INTEGER begin {};
+        LARGE_INTEGER end {};
+        QueryPerformanceCounter(&begin);
+        self->onAudioBufferDone(reinterpret_cast<WAVEHDR*>(parameter1),
+                                static_cast<std::uint64_t>(begin.QuadPart));
+        QueryPerformanceCounter(&end);
+        if (end.QuadPart >= begin.QuadPart)
+            self->recordCallbackDuration(
+                static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart));
     }
 
-    void onAudioBufferDone(WAVEHDR* header) {
-        if (!audioRunning.load(std::memory_order_acquire) || header == nullptr)
+    void updateMinimumQueuedBufferCount(int count) {
+        int observed = minimumQueuedBufferCount.load(std::memory_order_relaxed);
+        while (count < observed &&
+               !minimumQueuedBufferCount.compare_exchange_weak(
+                   observed, count, std::memory_order_relaxed)) {
+        }
+    }
+
+    void onAudioBufferDone(WAVEHDR* header, std::uint64_t callbackBeginTicks) {
+        if (header == nullptr)
             return;
 
         for (size_t i = 0; i < audioBuffers.size(); ++i) {
             if (&audioBuffers[i].header != header)
                 continue;
 
-            completedBufferMask.fetch_or(
-                static_cast<std::uint32_t>(1u << i), std::memory_order_release);
-            HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
-            if (wakeEvent != nullptr)
-                SetEvent(wakeEvent);
+            // A WOM_DONE callback returns ownership to the application.
+            // Also count returns during waveOutReset/shutdown.
+            if (bufferOnDevice[i].exchange(false, std::memory_order_acq_rel)) {
+                const int remaining = queuedBufferCount.fetch_sub(
+                    1, std::memory_order_acq_rel) - 1;
+                updateMinimumQueuedBufferCount(remaining);
+                lastBufferCompletedTicks[i].store(
+                    callbackBeginTicks, std::memory_order_release);
+            }
+
+            if (audioRunning.load(std::memory_order_acquire)) {
+                completedBufferMask.fetch_or(
+                    static_cast<std::uint32_t>(1u << i), std::memory_order_release);
+                HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
+                if (wakeEvent != nullptr)
+                    SetEvent(wakeEvent);
+            }
             return;
         }
     }
 
-    bool queueAudioBuffer(AudioBuffer& buffer) {
+    bool queueAudioBuffer(size_t index) {
+        if (index >= audioBuffers.size())
+            return false;
+
         std::lock_guard<std::mutex> lock(waveOutMutex);
         if (!audioRunning.load(std::memory_order_acquire) || waveOut == nullptr)
             return false;
 
-        const MMRESULT result = waveOutWrite(waveOut, &buffer.header, sizeof(buffer.header));
+        bool expected = false;
+        if (!bufferOnDevice[index].compare_exchange_strong(
+                expected, true, std::memory_order_acq_rel)) {
+            audioError.store(MMSYSERR_ERROR, std::memory_order_release);
+            audioRunning.store(false, std::memory_order_release);
+            return false;
+        }
+        queuedBufferCount.fetch_add(1, std::memory_order_acq_rel);
+
+        // Callback-to-refill includes worker wake-up + render + pre-submit time.
+        // It is a scheduling metric, not a hardware underrun counter.
+        const std::uint64_t completedAt = lastBufferCompletedTicks[index].exchange(
+            0, std::memory_order_acq_rel);
+        LARGE_INTEGER submitAt {};
+        QueryPerformanceCounter(&submitAt);
+        if (completedAt != 0 &&
+            static_cast<std::uint64_t>(submitAt.QuadPart) >= completedAt) {
+            const std::uint64_t latency =
+                static_cast<std::uint64_t>(submitAt.QuadPart) - completedAt;
+            recordRefillLatency(latency);
+            if (performanceFrequency.QuadPart > 0) {
+                const double periodTicks =
+                    double(performanceFrequency.QuadPart) *
+                    double(kAudioFrames) / double(kAudioRate);
+                if (double(latency) > periodTicks)
+                    refillLatencyOverPeriodCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        const MMRESULT result = waveOutWrite(
+            waveOut, &audioBuffers[index].header, sizeof(audioBuffers[index].header));
         if (result != MMSYSERR_NOERROR) {
+            if (bufferOnDevice[index].exchange(false, std::memory_order_acq_rel)) {
+                const int remaining = queuedBufferCount.fetch_sub(
+                    1, std::memory_order_acq_rel) - 1;
+                updateMinimumQueuedBufferCount(remaining);
+            }
             audioError.store(result, std::memory_order_release);
             audioRunning.store(false, std::memory_order_release);
             HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
@@ -761,24 +837,40 @@ private:
         return true;
     }
 
+    bool renderAudioBuffer(size_t index) {
+        if (index >= audioBuffers.size() ||
+            !audioRunning.load(std::memory_order_acquire))
+            return false;
+
+        LARGE_INTEGER begin {};
+        LARGE_INTEGER end {};
+        QueryPerformanceCounter(&begin);
+        renderer->renderPcm16(audioBuffers[index].samples.data(), kAudioFrames);
+        QueryPerformanceCounter(&end);
+        if (end.QuadPart >= begin.QuadPart)
+            recordWorkerRenderDuration(
+                static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart));
+        return audioRunning.load(std::memory_order_acquire);
+    }
+
     void audioRenderWorker() {
-        // Prime every buffer before starting playback. This prevents the first
-        // buffer from reaching the device while the other buffers are rendered.
-        for (auto& buffer : audioBuffers) {
-            if (!audioRunning.load(std::memory_order_acquire))
-                return;
-            renderer->renderPcm16(buffer.samples.data(), kAudioFrames);
+        DWORD taskIndex = 0;
+        HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+        mmcssRegistered.store(mmcssHandle != nullptr, std::memory_order_release);
+        if (mmcssHandle != nullptr) {
+            const BOOL applied = AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_HIGH);
+            mmcssPriorityApplied.store(applied == TRUE, std::memory_order_release);
         }
 
-        for (auto& buffer : audioBuffers) {
-            if (!audioRunning.load(std::memory_order_acquire))
-                return;
-            if (!queueAudioBuffer(buffer))
-                return;
-        }
-        audioPrimed.store(true, std::memory_order_release);
+        bool keepRunning = true;
+        for (size_t i = 0; i < audioBuffers.size() && keepRunning; ++i)
+            keepRunning = renderAudioBuffer(i);
+        for (size_t i = 0; i < audioBuffers.size() && keepRunning; ++i)
+            keepRunning = queueAudioBuffer(i);
+        if (keepRunning)
+            audioPrimed.store(true, std::memory_order_release);
 
-        while (audioRunning.load(std::memory_order_acquire)) {
+        while (keepRunning && audioRunning.load(std::memory_order_acquire)) {
             HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
             if (wakeEvent == nullptr)
                 break;
@@ -801,14 +893,206 @@ private:
                     break;
 
                 completed &= ~static_cast<std::uint32_t>(1u << index);
-                auto& buffer = audioBuffers[index];
-                renderer->renderPcm16(buffer.samples.data(), kAudioFrames);
-                if (!audioRunning.load(std::memory_order_acquire))
+                if (!renderAudioBuffer(index) || !queueAudioBuffer(index)) {
+                    keepRunning = false;
                     break;
-                if (!queueAudioBuffer(buffer))
-                    return;
+                }
             }
         }
+
+        if (mmcssHandle != nullptr)
+            AvRevertMmThreadCharacteristics(mmcssHandle);
+    }
+
+    void resetAudioDiagnostics() {
+        callbackCount.store(0, std::memory_order_relaxed);
+        callbackDurationSampleCount.store(0, std::memory_order_relaxed);
+        callbackDurationOverflowCount.store(0, std::memory_order_relaxed);
+        workerRenderSampleCount = 0;
+        workerRenderOverflowCount = 0;
+        refillLatencySampleCount = 0;
+        refillLatencyOverflowCount = 0;
+        refillLatencyOverPeriodCount.store(0, std::memory_order_relaxed);
+        queuedBufferCount.store(0, std::memory_order_relaxed);
+        minimumQueuedBufferCount.store(kAudioBufferCount, std::memory_order_relaxed);
+        mmcssRegistered.store(false, std::memory_order_relaxed);
+        mmcssPriorityApplied.store(false, std::memory_order_relaxed);
+        audioSessionStarted = false;
+        diagnosticsWritten = false;
+
+        for (auto& sample : callbackDurationTicks)
+            sample.store(0, std::memory_order_relaxed);
+        for (auto& owned : bufferOnDevice)
+            owned.store(false, std::memory_order_relaxed);
+        for (auto& completedAt : lastBufferCompletedTicks)
+            completedAt.store(0, std::memory_order_relaxed);
+    }
+
+    void recordCallbackDuration(std::uint64_t ticks) {
+        callbackCount.fetch_add(1, std::memory_order_relaxed);
+        const std::uint32_t index = callbackDurationSampleCount.fetch_add(
+            1, std::memory_order_relaxed);
+        if (index < kAudioDiagnosticSampleCapacity)
+            callbackDurationTicks[index].store(ticks, std::memory_order_relaxed);
+        else
+            callbackDurationOverflowCount.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void recordWorkerRenderDuration(std::uint64_t ticks) {
+        if (workerRenderSampleCount < kAudioDiagnosticSampleCapacity)
+            workerRenderDurationTicks[workerRenderSampleCount++] = ticks;
+        else
+            ++workerRenderOverflowCount;
+    }
+
+    void recordRefillLatency(std::uint64_t ticks) {
+        if (refillLatencySampleCount < kAudioDiagnosticSampleCapacity)
+            refillLatencyTicks[refillLatencySampleCount++] = ticks;
+        else
+            ++refillLatencyOverflowCount;
+    }
+
+    void writeAudioDiagnostics() {
+        if (diagnosticsWritten || !audioSessionStarted)
+            return;
+        diagnosticsWritten = true;
+
+        const std::uint64_t frequency = performanceFrequency.QuadPart > 0
+            ? static_cast<std::uint64_t>(performanceFrequency.QuadPart) : 0;
+        if (frequency == 0)
+            return;
+
+        std::vector<std::uint64_t> callbackSamples;
+        const std::uint32_t callbackStored = std::min<std::uint32_t>(
+            callbackDurationSampleCount.load(std::memory_order_relaxed),
+            static_cast<std::uint32_t>(kAudioDiagnosticSampleCapacity));
+        callbackSamples.reserve(callbackStored);
+        for (std::uint32_t i = 0; i < callbackStored; ++i) {
+            const std::uint64_t value =
+                callbackDurationTicks[i].load(std::memory_order_relaxed);
+            if (value != 0)
+                callbackSamples.push_back(value);
+        }
+
+        std::vector<std::uint64_t> renderSamples(
+            workerRenderDurationTicks.begin(),
+            workerRenderDurationTicks.begin() + workerRenderSampleCount);
+        std::vector<std::uint64_t> refillSamples(
+            refillLatencyTicks.begin(),
+            refillLatencyTicks.begin() + refillLatencySampleCount);
+
+        struct TimingSummary {
+            std::size_t count = 0;
+            double mean = 0.0;
+            double p50 = 0.0;
+            double p95 = 0.0;
+            double p99 = 0.0;
+            double maximum = 0.0;
+        };
+        const auto summarize = [frequency](std::vector<std::uint64_t> values,
+                                           double unitsPerSecond) {
+            TimingSummary summary;
+            if (values.empty())
+                return summary;
+
+            std::sort(values.begin(), values.end());
+            summary.count = values.size();
+            long double total = 0.0;
+            for (std::uint64_t value : values)
+                total += static_cast<long double>(value);
+            const auto percentile = [&values](double q) {
+                const std::size_t index = std::min(
+                    values.size() - 1,
+                    static_cast<std::size_t>(std::ceil(q * double(values.size()))) - 1);
+                return values[index];
+            };
+            const double scale = unitsPerSecond / double(frequency);
+            summary.mean = double(total / static_cast<long double>(values.size())) * scale;
+            summary.p50 = double(percentile(0.50)) * scale;
+            summary.p95 = double(percentile(0.95)) * scale;
+            summary.p99 = double(percentile(0.99)) * scale;
+            summary.maximum = double(values.back()) * scale;
+            return summary;
+        };
+
+        const TimingSummary callback = summarize(callbackSamples, 1.0e6);
+        const TimingSummary render = summarize(renderSamples, 1.0e3);
+        const TimingSummary refill = summarize(refillSamples, 1.0e3);
+
+        wchar_t modulePath[32768] {};
+        const DWORD moduleLength = GetModuleFileNameW(
+            nullptr, modulePath, static_cast<DWORD>(std::size(modulePath)));
+        std::filesystem::path diagnosticsPath = L"AudioDiagnostics.csv";
+        if (moduleLength > 0 && moduleLength < std::size(modulePath))
+            diagnosticsPath = std::filesystem::path(modulePath).parent_path() /
+                              L"AudioDiagnostics.csv";
+
+        std::ofstream csv(diagnosticsPath, std::ios::out | std::ios::trunc);
+        if (!csv) {
+            wchar_t tempPath[MAX_PATH] {};
+            const DWORD tempLength = GetTempPathW(MAX_PATH, tempPath);
+            if (tempLength > 0 && tempLength < MAX_PATH) {
+                diagnosticsPath = std::filesystem::path(tempPath) / L"AudioDiagnostics.csv";
+                csv.clear();
+                csv.open(diagnosticsPath, std::ios::out | std::ios::trunc);
+            }
+        }
+        if (!csv)
+            return;
+
+        csv << "metric,value,unit,notes\n";
+        csv << std::fixed << std::setprecision(6);
+        const auto metric = [&csv](const char* name, double value,
+                                   const char* unit, const char* notes = "") {
+            csv << name << ',' << value << ',' << unit << ',' << notes << '\n';
+        };
+
+        const double bufferPeriodMs =
+            1000.0 * double(kAudioFrames) / double(kAudioRate);
+        metric("sample_rate_hz", kAudioRate, "Hz");
+        metric("frames_per_buffer", kAudioFrames, "frames");
+        metric("buffer_period_ms", bufferPeriodMs, "ms");
+        metric("winmm_wom_done_callback_count",
+               double(callbackCount.load(std::memory_order_relaxed)), "count");
+        metric("winmm_callback_timing_samples", double(callback.count), "count");
+        metric("winmm_callback_duration_mean", callback.mean, "us");
+        metric("winmm_callback_duration_p50", callback.p50, "us");
+        metric("winmm_callback_duration_p95", callback.p95, "us");
+        metric("winmm_callback_duration_p99", callback.p99, "us");
+        metric("winmm_callback_duration_max", callback.maximum, "us");
+        metric("worker_render_block_count", double(render.count), "count");
+        metric("worker_render_duration_mean", render.mean, "ms");
+        metric("worker_render_duration_p50", render.p50, "ms");
+        metric("worker_render_duration_p95", render.p95, "ms");
+        metric("worker_render_duration_p99", render.p99, "ms");
+        metric("worker_render_duration_max", render.maximum, "ms");
+        metric("callback_to_refill_sample_count", double(refill.count), "count");
+        metric("callback_to_refill_mean", refill.mean, "ms");
+        metric("callback_to_refill_p50", refill.p50, "ms");
+        metric("callback_to_refill_p95", refill.p95, "ms");
+        metric("callback_to_refill_p99", refill.p99, "ms");
+        metric("callback_to_refill_max", refill.maximum, "ms");
+        metric("minimum_queued_buffers",
+               double(minimumQueuedBufferCount.load(std::memory_order_relaxed)), "buffers");
+        metric("queued_buffers_at_shutdown",
+               double(queuedBufferCount.load(std::memory_order_relaxed)), "buffers");
+        metric("refill_latency_over_buffer_period_count",
+               double(refillLatencyOverPeriodCount.load(std::memory_order_relaxed)), "count",
+               "late-refill estimate only; not a hardware underrun counter");
+        metric("mmcss_pro_audio_registered",
+               mmcssRegistered.load(std::memory_order_relaxed) ? 1.0 : 0.0, "bool");
+        metric("mmcss_high_priority_applied",
+               mmcssPriorityApplied.load(std::memory_order_relaxed) ? 1.0 : 0.0, "bool");
+        metric("audio_error_code",
+               double(audioError.load(std::memory_order_relaxed)), "MMRESULT");
+        metric("callback_duration_overflow_count",
+               double(callbackDurationOverflowCount.load(std::memory_order_relaxed)), "count");
+        metric("worker_render_sample_overflow_count",
+               double(workerRenderOverflowCount), "count");
+        metric("refill_latency_sample_overflow_count",
+               double(refillLatencyOverflowCount), "count");
+        metric("hardware_underrun_counter_available", 0.0, "bool",
+               "WinMM does not expose a direct hardware-underrun counter");
     }
 
     void stopAudio() {
@@ -819,8 +1103,7 @@ private:
         if (wakeEvent != nullptr)
             SetEvent(wakeEvent);
 
-        // Serialize device reset/close against the worker's short waveOutWrite
-        // section, but never hold this lock while rendering audio.
+        // Serialize reset/close against waveOutWrite; never lock during rendering.
         {
             std::lock_guard<std::mutex> lock(waveOutMutex);
             if (waveOut != nullptr) {
@@ -842,9 +1125,9 @@ private:
                         continue;
                     const MMRESULT result = waveOutUnprepareHeader(
                         waveOut, &audioBuffers[i].header, sizeof(WAVEHDR));
-                    if (result == MMSYSERR_NOERROR) {
+                    if (result == MMSYSERR_NOERROR)
                         audioBufferPrepared[i] = false;
-                    } else {
+                    else {
                         audioError.store(result, std::memory_order_release);
                         allHeadersUnprepared = false;
                     }
@@ -860,14 +1143,18 @@ private:
             }
         }
 
-        // Keep the event alive until the waveOut handle has closed; a callback
-        // already in flight may have loaded the event immediately before stop.
+        // A callback that already loaded this event may still be completing;
+        // waveOutClose is the lifetime barrier before the handle is destroyed.
         if (waveOut == nullptr) {
-            HANDLE eventToClose = audioWakeEvent.exchange(nullptr, std::memory_order_acq_rel);
+            HANDLE eventToClose =
+                audioWakeEvent.exchange(nullptr, std::memory_order_acq_rel);
             if (eventToClose != nullptr)
                 CloseHandle(eventToClose);
         }
         completedBufferMask.store(0, std::memory_order_release);
+
+        if (waveOut == nullptr)
+            writeAudioDiagnostics();
     }
 
     void paint() {
@@ -1229,10 +1516,33 @@ private:
     std::atomic<bool> audioRunning {false};
     std::atomic<bool> audioPrimed {false};
     std::atomic<MMRESULT> audioError {MMSYSERR_NOERROR};
+    static constexpr size_t kAudioDiagnosticSampleCapacity = 32768;
+
     std::atomic<HANDLE> audioWakeEvent {nullptr};
     std::atomic<std::uint32_t> completedBufferMask {0};
+    std::array<std::atomic<bool>, kAudioBufferCount> bufferOnDevice {};
+    std::array<std::atomic<std::uint64_t>, kAudioBufferCount> lastBufferCompletedTicks {};
+    std::atomic<int> queuedBufferCount {0};
+    std::atomic<int> minimumQueuedBufferCount {kAudioBufferCount};
     std::mutex waveOutMutex;
     std::thread audioWorker;
+
+    LARGE_INTEGER performanceFrequency {};
+    std::array<std::atomic<std::uint64_t>, kAudioDiagnosticSampleCapacity> callbackDurationTicks {};
+    std::array<std::uint64_t, kAudioDiagnosticSampleCapacity> workerRenderDurationTicks {};
+    std::array<std::uint64_t, kAudioDiagnosticSampleCapacity> refillLatencyTicks {};
+    std::atomic<std::uint64_t> callbackCount {0};
+    std::atomic<std::uint32_t> callbackDurationSampleCount {0};
+    std::atomic<std::uint64_t> callbackDurationOverflowCount {0};
+    std::atomic<std::uint64_t> refillLatencyOverPeriodCount {0};
+    std::uint32_t workerRenderSampleCount = 0;
+    std::uint32_t workerRenderOverflowCount = 0;
+    std::uint32_t refillLatencySampleCount = 0;
+    std::uint32_t refillLatencyOverflowCount = 0;
+    std::atomic<bool> mmcssRegistered {false};
+    std::atomic<bool> mmcssPriorityApplied {false};
+    bool audioSessionStarted = false;
+    bool diagnosticsWritten = false;
     int mouseHeldNote = -1;
 };
 
