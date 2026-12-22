@@ -1,0 +1,159 @@
+name: Same-runner renderer A-B comparison
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/performance-compare.yml'
+      - 'tools/compare_render_benchmark.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renderer-ab-main
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    name: Baseline vs optimized renderer on one Windows runner
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout optimized source
+        uses: actions/checkout@v4
+        with:
+          path: optimized-src
+
+      - name: Checkout pre-optimization baseline
+        uses: actions/checkout@v4
+        with:
+          ref: b3c68417c0c21ae81b4ef0b61e43d4ddfe2b16f9
+          path: baseline-src
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore pinned Meta Piano WAV source
+        uses: actions/cache@v4
+        with:
+          path: build/meta-piano-release/meta-open-sound-meta-piano-wav.zip
+          key: meta-piano-wav-v1.0.1
+
+      - name: Install measurement dependencies
+        run: python -m pip install --upgrade numpy soundfile
+
+      - name: Ensure pinned Meta Piano source archive
+        shell: pwsh
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
+          $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
+          if (!(Test-Path $sourceZip)) {
+            gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
+            if ($LASTEXITCODE -ne 0) { throw 'Meta Piano source download failed.' }
+          }
+          if (!(Test-Path $sourceZip)) { throw 'Meta Piano source archive is missing.' }
+
+      - name: Generate one identical measured parameter bank for both builds
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build/shared-generated-data' | Out-Null
+          python optimized-src/tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/shared-generated-data/MetaPianoData.h --report build/shared-generated-data/MetaPianoData.provenance.json --measurements build/shared-generated-data/MetaPianoMeasurements.json
+          if ($LASTEXITCODE -ne 0) { throw 'Meta Piano measurement generation failed.' }
+          foreach ($buildDir in @('baseline-build','optimized-build')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $buildDir 'generated-data') | Out-Null
+            Copy-Item -LiteralPath 'build/shared-generated-data/MetaPianoData.h' -Destination (Join-Path $buildDir 'generated-data/MetaPianoData.h') -Force
+          }
+
+      - name: Normalize both benchmark sources to 128 blocks and FNV-1a PCM hash
+        shell: pwsh
+        run: |
+          $sourceFiles = @(
+            'baseline-src/standalone/windows_app.cpp',
+            'optimized-src/standalone/windows_app.cpp'
+          )
+          $oldBlocks = 'constexpr int measuredBlocks = 24;'
+          $newBlocks = 'constexpr int measuredBlocks = 128;'
+          $oldHashInit = 'unsigned long long checksum = 0;'
+          $newHashInit = 'unsigned long long checksum = 14695981039346656037ULL;'
+          $oldHashUpdate = 'checksum += static_cast<unsigned short>(pcm[sample]);'
+          $newHashUpdate = 'checksum ^= static_cast<unsigned short>(pcm[sample]);' + [Environment]::NewLine + '                    checksum *= 1099511628211ULL;'
+
+          foreach ($source in $sourceFiles) {
+            $path = (Resolve-Path $source).Path
+            $code = [System.IO.File]::ReadAllText($path)
+            foreach ($needle in @($oldBlocks, $oldHashInit, $oldHashUpdate)) {
+              if (!$code.Contains($needle)) { throw "Expected benchmark source fragment not found in $source : $needle" }
+            }
+            $code = $code.Replace($oldBlocks, $newBlocks)
+            $code = $code.Replace($oldHashInit, $newHashInit)
+            $code = $code.Replace($oldHashUpdate, $newHashUpdate)
+            [System.IO.File]::WriteAllText($path, $code, [System.Text.Encoding]::UTF8)
+          }
+
+      - name: Configure baseline and optimized Standalone builds
+        shell: pwsh
+        run: |
+          cmake -S baseline-src -B baseline-build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_STANDALONE=ON -DFMVST_BUILD_VST3=OFF -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline CMake configure failed.' }
+          cmake -S optimized-src -B optimized-build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_STANDALONE=ON -DFMVST_BUILD_VST3=OFF -DBUILD_TESTING=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized CMake configure failed.' }
+
+      - name: Build baseline Standalone
+        shell: pwsh
+        run: |
+          cmake --build baseline-build --config Release --target fmvst_standalone --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline Standalone build failed.' }
+
+      - name: Build optimized Standalone
+        shell: pwsh
+        run: |
+          cmake --build optimized-build --config Release --target fmvst_standalone --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized Standalone build failed.' }
+
+      - name: Run baseline then optimized renderer benchmark on this runner
+        shell: pwsh
+        run: |
+          $baselineExe = (Resolve-Path 'baseline-build/Release/fmvst_standalone.exe').Path
+          $baselineWorking = (Resolve-Path 'baseline-build').Path
+          $baselineProcess = Start-Process -FilePath $baselineExe -ArgumentList '--benchmark' -WorkingDirectory $baselineWorking -Wait -PassThru -NoNewWindow
+          if ($baselineProcess.ExitCode -ne 0) { throw "Baseline benchmark failed: $($baselineProcess.ExitCode)" }
+
+          $optimizedExe = (Resolve-Path 'optimized-build/Release/fmvst_standalone.exe').Path
+          $optimizedWorking = (Resolve-Path 'optimized-build').Path
+          $optimizedProcess = Start-Process -FilePath $optimizedExe -ArgumentList '--benchmark' -WorkingDirectory $optimizedWorking -Wait -PassThru -NoNewWindow
+          if ($optimizedProcess.ExitCode -ne 0) { throw "Optimized benchmark failed: $($optimizedProcess.ExitCode)" }
+
+          Copy-Item 'baseline-build/AudioRenderBenchmark.csv' 'Baseline-AudioRenderBenchmark.csv' -Force
+          Copy-Item 'optimized-build/AudioRenderBenchmark.csv' 'Optimized-AudioRenderBenchmark.csv' -Force
+          Get-Content 'Baseline-AudioRenderBenchmark.csv'
+          Get-Content 'Optimized-AudioRenderBenchmark.csv'
+
+      - name: Validate benchmark CSVs and exact PCM parity
+        shell: pwsh
+        run: |
+          python optimized-src/tools/validate_render_benchmark.py Baseline-AudioRenderBenchmark.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline benchmark CSV validation failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized benchmark CSV validation failed.' }
+          python optimized-src/tools/compare_render_benchmark.py Baseline-AudioRenderBenchmark.csv Optimized-AudioRenderBenchmark.csv --output RendererPerformanceComparison.csv --summary RendererPerformanceSummary.json
+          if ($LASTEXITCODE -ne 0) { throw 'A/B comparison failed: PCM parity or benchmark compatibility mismatch.' }
+          Get-Content RendererPerformanceComparison.csv
+          Get-Content RendererPerformanceSummary.json
+
+      - name: Upload same-runner performance comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-same-runner-performance-ab
+          path: |
+            Baseline-AudioRenderBenchmark.csv
+            Optimized-AudioRenderBenchmark.csv
+            RendererPerformanceComparison.csv
+            RendererPerformanceSummary.json
+          if-no-files-found: ignore
+          retention-days: 30
