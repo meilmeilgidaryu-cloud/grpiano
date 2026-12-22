@@ -157,6 +157,38 @@ jobs:
           path: Fmvst-Piano-Windows-x64-VST3.zip
           retention-days: 14
 
+      - name: Create build manifest and checksums
+        shell: pwsh
+        run: |
+          $manifest = [ordered]@{
+            Project = 'Fmvst Piano'
+            BuildNumber = ${{ github.run_number }}
+            Commit = (git rev-parse HEAD).Trim()
+            TimestampUtc = (Get-Date).ToUniversalTime().ToString('o')
+            Runner = 'windows-latest'
+            Architecture = 'x64'
+            Configuration = 'Release'
+            SIMD = 'AVX2/FMA3 (compile-time target; runtime verification is separate)'
+            SampleRateHz = 48000
+            Artifacts = @('Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip','piano.wav')
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'BuildManifest.json'
+          Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip','piano.wav' -Algorithm SHA256 |
+            ForEach-Object { '{0}  {1}' -f $_.Hash.ToLowerInvariant(), (Split-Path -Leaf $_.Path) } |
+            Set-Content -Encoding ascii 'SHA256SUMS.txt'
+
+      - name: Upload audio and build manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-audio-and-build-manifest
+          path: |
+            piano.wav
+            BuildManifest.json
+            SHA256SUMS.txt
+            vst3-validator.log
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload demo wav
         uses: actions/upload-artifact@v4
         with:

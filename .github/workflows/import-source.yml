@@ -6,7 +6,6 @@ on:
     paths:
       - 'incoming/source-archive.parts/*.b64'
       - 'op1-main-avx2-optimized*.zip'
-      - '.github/workflows/import-source.yml'
   workflow_dispatch:
 
 permissions:
@@ -210,7 +209,7 @@ jobs:
           $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' | Select-Object -First 1
           if ($null -eq $bundle) { throw 'VST3 bundle was not produced.' }
           & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
-          if ($LASTEXITCODE -ne 0) { throw "VST3 installer integration test failed." }
+          if (-not $?) { throw "VST3 installer integration test failed." }
 
       - name: Package VST3 with installer scripts
         shell: pwsh
@@ -280,8 +279,10 @@ jobs:
         with:
           name: grpiano-windows-build-diagnostics
           path: |
-            build/
-            piano.wav
+            build/CMakeCache.txt
+            build/Testing/Temporary/LastTest.log
             vst3-validator.log
+            BuildManifest.json
+            SHA256SUMS.txt
           if-no-files-found: ignore
           retention-days: 14
