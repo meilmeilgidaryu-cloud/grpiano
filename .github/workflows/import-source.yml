@@ -38,8 +38,8 @@ jobs:
           root = pathlib.Path(".").resolve()
           parts_dir = root / "incoming" / "source-archive.parts"
           parts = sorted(parts_dir.glob("*.b64"))
-          if len(parts) != 12:
-              raise SystemExit(f"Expected 12 encoded parts, found {len(parts)}")
+          if len(parts) != 44:
+              raise SystemExit(f"Expected 44 encoded parts, found {len(parts)}")
 
           encoded = "".join(part.read_text(encoding="ascii").strip() for part in parts)
           archive = base64.b64decode(encoded, validate=True)
