@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'incoming/source-archive.parts/*.b64'
+      - 'op1-main-avx2-optimized*.zip'
   workflow_dispatch:
 
 permissions:
@@ -41,12 +42,20 @@ jobs:
           root = pathlib.Path(".").resolve()
           parts_dir = root / "incoming" / "source-archive.parts"
           parts = sorted(parts_dir.glob("*.b64"))
-          if not parts:
-              raise SystemExit("No encoded source archive parts were found")
-          encoded = "".join(part.read_text(encoding="ascii").strip() for part in parts)
-          if len(encoded) != 133468:
-              raise SystemExit(f"Encoded archive length mismatch: {len(encoded)} != 133468")
-          archive = base64.b64decode(encoded, validate=True)
+          direct_archives = sorted(root.glob("op1-main-avx2-optimized*.zip"))
+          if len(direct_archives) > 1:
+              raise SystemExit("Upload exactly one op1-main-avx2-optimized*.zip file")
+          if direct_archives and parts:
+              raise SystemExit("Use either one direct ZIP or the encoded chunks, not both")
+          if direct_archives:
+              archive = direct_archives[0].read_bytes()
+          else:
+              if not parts:
+                  raise SystemExit("No direct ZIP or encoded source archive parts were found")
+              encoded = "".join(part.read_text(encoding="ascii").strip() for part in parts)
+              if len(encoded) != 133468:
+                  raise SystemExit(f"Encoded archive length mismatch: {len(encoded)} != 133468")
+              archive = base64.b64decode(encoded, validate=True)
           expected_size = 100099
           expected_sha256 = "43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d"
           if len(archive) != expected_size:
@@ -73,7 +82,10 @@ jobs:
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   destination.write_bytes(zf.read(member))
 
-          shutil.rmtree(parts_dir)
+          if parts_dir.exists():
+              shutil.rmtree(parts_dir)
+          for uploaded_archive in direct_archives:
+              uploaded_archive.unlink()
           print(f"Imported {len(members)} files; SHA-256 {actual_sha256}")
           '@ | python -
 

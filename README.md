@@ -16,6 +16,15 @@ The ZIP is imported through a deterministic text-chunk transport so that the bin
 
 The uploader verifies the original archive's size and SHA-256, base64-encodes it, divides the text into 23 ordered chunks, and pushes those chunks to `incoming/source-archive.parts/`. The GitHub Actions workflow concatenates them in lexical filename order, decodes the original ZIP, verifies the same SHA-256 again, and safely extracts the `op1-main/` project.
 
+### Alternative: upload the ZIP in the GitHub website
+
+You can skip Git and GitHub CLI:
+1. Open this repository on GitHub and choose **Add file → Upload files**.
+2. Upload the original ZIP to the repository root, keeping a name that starts with `op1-main-avx2-optimized` and ends in `.zip`.
+3. Commit the upload directly to `main`.
+
+The same workflow verifies the exact size, SHA-256 and ZIP contents, removes the temporary ZIP from the working tree, imports the source, and continues with the Windows build. The uploaded ZIP remains in Git history, even after its removal from the latest tree.
+
 Expected archive:
 - Size: 100,099 bytes
 - SHA-256: `43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d`
