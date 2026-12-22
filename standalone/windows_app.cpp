@@ -11,12 +11,16 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cwchar>
 #include <cstdint>
+#include <fstream>
+#include <iomanip>
 #include <memory>
 #include <iterator>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -939,6 +943,82 @@ private:
     }
 
 public:
+    // Measures the synthesis renderer independently of WinMM scheduling.
+    // Each timed call renders one complete 512-frame / 48 kHz output buffer.
+    static bool runRenderBenchmark() {
+        std::ofstream csv("AudioRenderBenchmark.csv", std::ios::out | std::ios::trunc);
+        if (!csv)
+            return false;
+
+        constexpr int warmupBlocks = 4;
+        constexpr int measuredBlocks = 24;
+        const double bufferBudgetMs =
+            1000.0 * double(kAudioFrames) / double(kAudioRate);
+        const std::array<int, 5> voiceCounts = {1, 16, 32, 48, 64};
+
+        csv << "voices,sample_rate_hz,frames_per_block,measured_blocks,"
+               "buffer_budget_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,"
+               "max_budget_percent,peak_pcm16,checksum\n";
+        csv << std::fixed << std::setprecision(6);
+
+        for (const int voiceCount : voiceCounts) {
+            CommandQueue queue;
+            PianoRenderer benchmarkRenderer(queue);
+            benchmarkRenderer.prepare(kAudioRate);
+
+            // A relatively prime stride gives distinct notes across the keyboard.
+            for (int voice = 0; voice < voiceCount; ++voice) {
+                const int note = 21 + ((voice * 17) % 88);
+                queue.push({kNoteOn, voice % 16, note, 96, 0.0f});
+            }
+
+            std::array<short, kAudioFrames * 2> pcm {};
+            for (int block = 0; block < warmupBlocks; ++block)
+                benchmarkRenderer.renderPcm16(pcm.data(), kAudioFrames);
+
+            std::vector<double> renderMs;
+            renderMs.reserve(measuredBlocks);
+            unsigned long long checksum = 0;
+            long peak = 0;
+
+            for (int block = 0; block < measuredBlocks; ++block) {
+                const auto begin = std::chrono::steady_clock::now();
+                benchmarkRenderer.renderPcm16(pcm.data(), kAudioFrames);
+                const auto end = std::chrono::steady_clock::now();
+
+                renderMs.push_back(
+                    std::chrono::duration<double, std::milli>(end - begin).count());
+                for (size_t sample = 0; sample < pcm.size(); ++sample) {
+                    const long value = std::labs(static_cast<long>(pcm[sample]));
+                    peak = std::max(peak, value);
+                    checksum += static_cast<unsigned short>(pcm[sample]);
+                }
+            }
+
+            std::sort(renderMs.begin(), renderMs.end());
+            const double meanMs =
+                std::accumulate(renderMs.begin(), renderMs.end(), 0.0) /
+                double(renderMs.size());
+            const auto percentile = [&renderMs](double q) {
+                const size_t index = std::min(
+                    renderMs.size() - 1,
+                    static_cast<size_t>(std::ceil(q * double(renderMs.size()))) - 1);
+                return renderMs[index];
+            };
+            const double maximumMs = renderMs.back();
+            const double maxBudgetPercent = 100.0 * maximumMs / bufferBudgetMs;
+
+            csv << voiceCount << ',' << kAudioRate << ',' << kAudioFrames << ','
+                << measuredBlocks << ',' << bufferBudgetMs << ',' << meanMs << ','
+                << percentile(0.50) << ',' << percentile(0.95) << ','
+                << percentile(0.99) << ',' << maximumMs << ','
+                << maxBudgetPercent << ',' << peak << ',' << checksum << '\n';
+        }
+
+        csv.flush();
+        return csv.good();
+    }
+
     static bool runSelfTest() {
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
         for (const int sampleRate : sampleRates) {
@@ -999,6 +1079,8 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+    if (wcsstr(GetCommandLineW(), L"--benchmark") != nullptr)
+        return App::runRenderBenchmark() ? 0 : 4;
     if (wcsstr(GetCommandLineW(), L"--self-test") != nullptr)
         return App::runSelfTest() ? 0 : 3;
 

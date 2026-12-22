@@ -95,6 +95,19 @@ jobs:
             throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
           }
 
+      - name: Measure renderer CPU budget at 1 to 64 voices
+        shell: pwsh
+        run: |
+          $benchmarkProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--benchmark' -Wait -PassThru -NoNewWindow
+          if ($benchmarkProcess.ExitCode -ne 0) {
+            throw "Renderer benchmark failed with exit code $($benchmarkProcess.ExitCode)."
+          }
+          if (!(Test-Path 'AudioRenderBenchmark.csv')) {
+            throw 'Renderer benchmark did not produce AudioRenderBenchmark.csv.'
+          }
+          Get-Content 'AudioRenderBenchmark.csv'
+          python tools/validate_render_benchmark.py AudioRenderBenchmark.csv
+
       - name: Package standalone Windows app
         shell: pwsh
         run: |
@@ -203,11 +216,12 @@ jobs:
             Artifacts = @(
               'Fmvst-Piano-Standalone-Windows-x64.zip',
               'Fmvst-Piano-Windows-x64-VST3.zip',
-              'piano.wav'
+              'piano.wav',
+              'AudioRenderBenchmark.csv'
             )
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'BuildManifest.json'
-          Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip','piano.wav' -Algorithm SHA256 |
+          Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip','piano.wav','AudioRenderBenchmark.csv' -Algorithm SHA256 |
             ForEach-Object {
               $artifactName = Split-Path -Leaf $_.Path
               '{0}  {1}' -f $_.Hash.ToLowerInvariant(), $artifactName
@@ -220,6 +234,7 @@ jobs:
           name: fmvst-piano-audio-and-build-manifest
           path: |
             piano.wav
+            AudioRenderBenchmark.csv
             BuildManifest.json
             SHA256SUMS.txt
             vst3-validator.log
@@ -235,6 +250,7 @@ jobs:
             build/CMakeCache.txt
             build/Testing/Temporary/LastTest.log
             vst3-validator.log
+            AudioRenderBenchmark.csv
             BuildManifest.json
             SHA256SUMS.txt
           if-no-files-found: ignore
