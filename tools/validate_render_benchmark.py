@@ -54,9 +54,11 @@ def main() -> int:
             raise SystemExit(f"{voices} voices: invalid timing metric {values}")
         if abs(values["buffer_budget_ms"] - EXPECTED_BUDGET_MS) > 0.001:
             raise SystemExit(f"{voices} voices: incorrect buffer budget")
+        if values["mean_ms"] > values["max_ms"]:
+            raise SystemExit(f"{voices} voices: mean render time exceeds maximum")
         if not (
-            values["mean_ms"] <= values["p50_ms"] <= values["p95_ms"]
-            <= values["p99_ms"] <= values["max_ms"]
+            values["p50_ms"] <= values["p95_ms"] <= values["p99_ms"]
+            <= values["max_ms"]
         ):
             raise SystemExit(f"{voices} voices: timing percentiles are not monotonic")
         if int(row["peak_pcm16"]) <= 10 or int(row["checksum"]) == 0:

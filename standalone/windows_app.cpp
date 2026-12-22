@@ -970,7 +970,7 @@ public:
 
             // A relatively prime stride gives distinct notes across the keyboard.
             for (int voice = 0; voice < voiceCount; ++voice) {
-                const int note = 21 + ((voice * 17) % 88);
+                const int note = 21 + ((voice * 17 + 39) % 88);
                 queue.push({kNoteOn, voice % 16, note, 96, 0.0f});
             }
 
