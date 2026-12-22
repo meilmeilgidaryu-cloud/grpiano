@@ -23,7 +23,7 @@ Expected archive:
 
 ## Windows validation
 
-After the source import, the workflow installs the Python measurement dependencies, runs Python tests, retrieves and measures the Meta Piano source bank, configures CMake for Windows x64 Release, builds Standalone and VST3 targets, runs CTest and the Standalone self-test, validates the demo WAV, runs the Steinberg VST3 validator, and uploads build diagnostics.
+After the source import, the workflow installs Python measurement dependencies, runs the Python test suite, downloads and measures the pinned Meta Piano v1.0.1 bank, configures CMake for Windows x64 Release, builds the Standalone and VST3 targets, runs CTest and the Standalone renderer self-test, validates a demo WAV, runs the Steinberg VST3 validator and installer integration test, then packages both Windows deliverables. Build artifacts include the Standalone ZIP, VST3 ZIP (with installer/uninstaller scripts), measured parameter bank, audio smoke-test WAV, build manifest, SHA-256 checksums, and diagnostics.
 
 The imported source also includes its own build workflow for subsequent development commits.
 
