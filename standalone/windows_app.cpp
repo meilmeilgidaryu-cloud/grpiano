@@ -985,7 +985,7 @@ public:
 
             for (int block = 0; block < measuredBlocks; ++block) {
                 const auto begin = std::chrono::steady_clock::now();
-                benchmarkRenderer.renderPcm16(pcm.data(), kAudioFrames);
+                benchmarkRenderer->renderPcm16(pcm.data(), kAudioFrames);
                 const auto end = std::chrono::steady_clock::now();
 
                 renderMs.push_back(
