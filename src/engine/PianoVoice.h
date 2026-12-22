@@ -529,16 +529,40 @@ private:
         // Ratio and stereo share the same time axis. Find the segment once,
         // then interpolate both curves for every partial without repeated
         // upper_bound searches (2 * 128 searches per voice per render chunk).
+        const float* partialTimes = pianodata::kPartialTimes;
+        const int partialPointCount = PianoModel::partialPoints();
         int partialSegment = 0;
         float partialFraction = 0.f;
-        locateCurve(pianodata::kPartialTimes, PianoModel::partialPoints(),
-                    seconds, partialSegment, partialFraction);
+        const bool beforeFirstPoint = seconds <= partialTimes[0];
+        const bool afterLastPoint = seconds >= partialTimes[partialPointCount - 1];
+        if (!beforeFirstPoint && !afterLastPoint) {
+            // Match PianoModel::curve() exactly at knot boundaries: upper_bound
+            // selects the segment to the right of an exact interior timestamp.
+            const float* upper = std::upper_bound(
+                partialTimes, partialTimes + partialPointCount, seconds);
+            const int hi = std::clamp(
+                static_cast<int>(upper - partialTimes), 1, partialPointCount - 1);
+            partialSegment = hi - 1;
+            const float span = std::max(
+                1e-6f, partialTimes[hi] - partialTimes[partialSegment]);
+            partialFraction = std::clamp(
+                (seconds - partialTimes[partialSegment]) / span, 0.f, 1.f);
+        }
+
         for (int h = 0; h < PianoModel::partials(); ++h) {
             const auto& partial = measured.partial[h];
-            measuredRatio[h] = interpolateCurve(
-                partial.ratio, partialSegment, partialFraction);
-            measuredStereo[h] = interpolateCurve(
-                partial.stereo, partialSegment, partialFraction);
+            if (beforeFirstPoint) {
+                measuredRatio[h] = partial.ratio[0];
+                measuredStereo[h] = partial.stereo[0];
+            } else if (afterLastPoint) {
+                measuredRatio[h] = partial.ratio[partialPointCount - 1];
+                measuredStereo[h] = partial.stereo[partialPointCount - 1];
+            } else {
+                measuredRatio[h] = interpolateCurve(
+                    partial.ratio, partialSegment, partialFraction);
+                measuredStereo[h] = interpolateCurve(
+                    partial.stereo, partialSegment, partialFraction);
+            }
         }
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
