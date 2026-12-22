@@ -14,12 +14,12 @@ The ZIP is imported through a deterministic text-chunk transport so that the bin
 .\tools\Upload-SourceArchive.ps1 -ArchivePath "C:\path\to\op1-main-avx2-optimized.zip" -Watch
 ```
 
-The uploader verifies the original archive's size and SHA-256, base64-encodes it, divides the text into 12 ordered chunks, and pushes those chunks to `incoming/source-archive.parts/`. The GitHub Actions workflow concatenates them in lexical filename order, decodes the original ZIP, verifies the same SHA-256 again, and safely extracts the `op1-main/` project.
+The uploader verifies the original archive's size and SHA-256, base64-encodes it, divides the text into 23 ordered chunks, and pushes those chunks to `incoming/source-archive.parts/`. The GitHub Actions workflow concatenates them in lexical filename order, decodes the original ZIP, verifies the same SHA-256 again, and safely extracts the `op1-main/` project.
 
 Expected archive:
 - Size: 100,099 bytes
 - SHA-256: `43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d`
-- Base64 transport: 12 chunks
+- Base64 transport: 23 chunks
 
 ## Windows validation
 
