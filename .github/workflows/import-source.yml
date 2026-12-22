@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'incoming/source-archive.parts/*.b64'
+      - 'incoming/source-archive.zip'
   workflow_dispatch:
 
 permissions:
@@ -22,37 +22,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Decode, verify, and safely extract uploaded archive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify and safely extract source ZIP
         shell: pwsh
         run: |
           @'
-          import base64
           import hashlib
-          import io
           import pathlib
-          import shutil
           import zipfile
 
           root = pathlib.Path(".").resolve()
-          parts_dir = root / "incoming" / "source-archive.parts"
-          parts = sorted(parts_dir.glob("*.b64"))
-          if len(parts) != 34:
-              raise SystemExit(f"Expected 34 base64 parts, found {len(parts)}")
+          archive_path = root / "incoming" / "source-archive.zip"
+          if not archive_path.is_file():
+              raise SystemExit("incoming/source-archive.zip is missing")
 
-          encoded = "".join(p.read_text(encoding="ascii") for p in parts)
-          archive = base64.b64decode(encoded, validate=True)
           expected_size = 100099
           expected_sha256 = "43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d"
-          if len(archive) != expected_size:
-              raise SystemExit(f"Archive size mismatch: {len(archive)} != {expected_size}")
-          actual_sha256 = hashlib.sha256(archive).hexdigest()
+          raw = archive_path.read_bytes()
+          if len(raw) != expected_size:
+              raise SystemExit(f"Archive size mismatch: {len(raw)} != {expected_size}")
+          actual_sha256 = hashlib.sha256(raw).hexdigest()
           if actual_sha256 != expected_sha256:
               raise SystemExit(f"Archive SHA-256 mismatch: {actual_sha256}")
 
-          with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+          with zipfile.ZipFile(archive_path) as zf:
               bad = zf.testzip()
               if bad:
-                  raise SystemExit(f"Corrupt archive member: {bad}")
+                  raise SystemExit(f"Corrupt ZIP member: {bad}")
               members = [m for m in zf.infolist() if not m.is_dir()]
               for member in members:
                   path = pathlib.PurePosixPath(member.filename)
@@ -61,17 +60,17 @@ jobs:
                   relative = pathlib.Path(*path.parts[1:])
                   if not relative.parts or ".git" in relative.parts:
                       raise SystemExit(f"Unsafe archive path: {member.filename}")
-                  target = (root / relative).resolve()
-                  if root not in target.parents:
+                  destination = (root / relative).resolve()
+                  if root not in destination.parents:
                       raise SystemExit(f"Path traversal detected: {member.filename}")
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  target.write_bytes(zf.read(member))
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  destination.write_bytes(zf.read(member))
+
+          archive_path.unlink()
           print(f"Imported {len(members)} files; SHA-256 {actual_sha256}")
           '@ | python -
 
-          if ($LASTEXITCODE -ne 0) { throw "Archive import failed." }
-
-          Remove-Item -LiteralPath 'incoming/source-archive.parts' -Recurse -Force
+          if ($LASTEXITCODE -ne 0) { throw "Source ZIP verification/import failed." }
 
       - name: Commit imported source
         shell: pwsh
@@ -85,10 +84,6 @@ jobs:
             git commit -m "Import optimized piano source archive"
             git push origin HEAD:main
           }
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
 
       - name: Install measurement dependencies
         run: python -m pip install --upgrade numpy soundfile
@@ -149,7 +144,7 @@ jobs:
             throw 'VST3 validator did not report zero failed tests.'
           }
 
-      - name: Package Windows build outputs
+      - name: Upload Windows build diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
