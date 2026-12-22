@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'incoming/source-archive.zip'
+      - 'incoming/source-archive.parts/*.b64'
   workflow_dispatch:
 
 permissions:
@@ -26,29 +26,32 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Verify and safely extract source ZIP
+      - name: Reassemble, verify, and safely extract source ZIP
         shell: pwsh
         run: |
           @'
+          import base64
           import hashlib
           import pathlib
           import zipfile
 
           root = pathlib.Path(".").resolve()
-          archive_path = root / "incoming" / "source-archive.zip"
-          if not archive_path.is_file():
-              raise SystemExit("incoming/source-archive.zip is missing")
+          parts_dir = root / "incoming" / "source-archive.parts"
+          parts = sorted(parts_dir.glob("*.b64"))
+          if len(parts) != 12:
+              raise SystemExit(f"Expected 12 encoded parts, found {len(parts)}")
 
+          encoded = "".join(part.read_text(encoding="ascii").strip() for part in parts)
+          archive = base64.b64decode(encoded, validate=True)
           expected_size = 100099
           expected_sha256 = "43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d"
-          raw = archive_path.read_bytes()
-          if len(raw) != expected_size:
-              raise SystemExit(f"Archive size mismatch: {len(raw)} != {expected_size}")
-          actual_sha256 = hashlib.sha256(raw).hexdigest()
+          if len(archive) != expected_size:
+              raise SystemExit(f"Archive size mismatch: {len(archive)} != {expected_size}")
+          actual_sha256 = hashlib.sha256(archive).hexdigest()
           if actual_sha256 != expected_sha256:
               raise SystemExit(f"Archive SHA-256 mismatch: {actual_sha256}")
 
-          with zipfile.ZipFile(archive_path) as zf:
+          with zipfile.ZipFile(__import__("io").BytesIO(archive)) as zf:
               bad = zf.testzip()
               if bad:
                   raise SystemExit(f"Corrupt ZIP member: {bad}")
@@ -66,7 +69,8 @@ jobs:
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   destination.write_bytes(zf.read(member))
 
-          archive_path.unlink()
+          import shutil
+          shutil.rmtree(parts_dir)
           print(f"Imported {len(members)} files; SHA-256 {actual_sha256}")
           '@ | python -
 
