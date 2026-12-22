@@ -25,8 +25,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ExpectedSize = 100099
 $ExpectedSha256 = '43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d'
-$ChunkChars = 12000
-$ExpectedParts = 12
+$ChunkChars = 6000
+$ExpectedParts = 23
 
 function Invoke-Checked {
     param(
