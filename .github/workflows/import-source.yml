@@ -1,0 +1,162 @@
+name: Import source archive and build Windows packages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'incoming/source-archive.parts/*.b64'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: source-archive-import-main
+  cancel-in-progress: false
+
+jobs:
+  import-and-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decode, verify, and safely extract uploaded archive
+        shell: pwsh
+        run: |
+          @'
+          import base64
+          import hashlib
+          import io
+          import pathlib
+          import shutil
+          import zipfile
+
+          root = pathlib.Path(".").resolve()
+          parts_dir = root / "incoming" / "source-archive.parts"
+          parts = sorted(parts_dir.glob("*.b64"))
+          if len(parts) != 34:
+              raise SystemExit(f"Expected 34 base64 parts, found {len(parts)}")
+
+          encoded = "".join(p.read_text(encoding="ascii") for p in parts)
+          archive = base64.b64decode(encoded, validate=True)
+          expected_size = 100099
+          expected_sha256 = "43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d"
+          if len(archive) != expected_size:
+              raise SystemExit(f"Archive size mismatch: {len(archive)} != {expected_size}")
+          actual_sha256 = hashlib.sha256(archive).hexdigest()
+          if actual_sha256 != expected_sha256:
+              raise SystemExit(f"Archive SHA-256 mismatch: {actual_sha256}")
+
+          with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f"Corrupt archive member: {bad}")
+              members = [m for m in zf.infolist() if not m.is_dir()]
+              for member in members:
+                  path = pathlib.PurePosixPath(member.filename)
+                  if not path.parts or path.parts[0] != "op1-main":
+                      raise SystemExit(f"Unexpected archive root: {member.filename}")
+                  relative = pathlib.Path(*path.parts[1:])
+                  if not relative.parts or ".git" in relative.parts:
+                      raise SystemExit(f"Unsafe archive path: {member.filename}")
+                  target = (root / relative).resolve()
+                  if root not in target.parents:
+                      raise SystemExit(f"Path traversal detected: {member.filename}")
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(zf.read(member))
+          print(f"Imported {len(members)} files; SHA-256 {actual_sha256}")
+          '@ | python -
+
+          if ($LASTEXITCODE -ne 0) { throw "Archive import failed." }
+
+          Remove-Item -LiteralPath 'incoming/source-archive.parts' -Recurse -Force
+
+      - name: Commit imported source
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if (git diff --cached --quiet) {
+            Write-Host "No source changes to commit."
+          } else {
+            git commit -m "Import optimized piano source archive"
+            git push origin HEAD:main
+          }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install measurement dependencies
+        run: python -m pip install --upgrade numpy soundfile
+
+      - name: Run Python tests
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Download and measure Meta Piano source bank
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
+          gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
+          if ($LASTEXITCODE -ne 0) { throw "Meta Piano source download failed." }
+          python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
+          if ($LASTEXITCODE -ne 0) { throw "Meta Piano measurement generation failed." }
+
+      - name: Configure Windows x64 Release
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
+
+      - name: Build Steinberg validator and plugin
+        run: |
+          cmake --build build --config Release --target validator --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Steinberg validator build failed." }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed." }
+
+      - name: Run CTest
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Run standalone self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Standalone self-test failed: $($p.ExitCode)" }
+
+      - name: Run demo and validate WAV
+        shell: cmd
+        run: |
+          build\Release\piano_demo.exe
+          if not exist piano.wav exit /b 1
+          py -3 tools/validate_wav.py piano.wav
+
+      - name: Run Steinberg VST3 validator
+        shell: pwsh
+        run: |
+          $validator = Resolve-Path 'build/bin/Release/validator.exe'
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' | Select-Object -First 1
+          if ($null -eq $bundle) { throw 'VST3 bundle was not produced.' }
+          $log = 'vst3-validator.log'
+          & $validator.Path $bundle.FullName *> $log
+          $code = $LASTEXITCODE
+          Get-Content $log
+          if ($code -ne 0) { throw "VST3 validator exited with code $code." }
+          if (-not (Select-String -Path $log -SimpleMatch 'tests passed, 0 tests failed')) {
+            throw 'VST3 validator did not report zero failed tests.'
+          }
+
+      - name: Package Windows build outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grpiano-windows-build-diagnostics
+          path: |
+            build/
+            piano.wav
+            vst3-validator.log
+          if-no-files-found: ignore
+          retention-days: 14
