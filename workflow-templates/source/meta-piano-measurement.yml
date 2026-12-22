@@ -1,0 +1,62 @@
+name: Meta Piano full WAV measurement
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/analyze_meta_piano.py'
+      - '.github/workflows/meta-piano-measurement.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Analyze all 352 source WAV samples
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install measurement dependencies
+        run: python -m pip install --upgrade numpy soundfile
+
+      - name: Download pinned Meta Piano release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/meta-piano-release
+          gh release download meta-piano-v1.0.1 \
+            --repo facebookincubator/Meta-open-sound \
+            --pattern "*.zip" \
+            --dir build/meta-piano-release
+          echo "Downloaded release archives:"
+          ls -lh build/meta-piano-release
+
+      - name: Measure complete WAV collection
+        run: |
+          python tools/analyze_meta_piano.py \
+            --input build/meta-piano-release \
+            --output build/meta-piano-analysis
+
+      - name: Add report to workflow summary
+        if: always()
+        run: |
+          if [ -f build/meta-piano-analysis/report.md ]; then
+            cat build/meta-piano-analysis/report.md | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload complete measurement report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-piano-full-measurement-v1.0.1
+          path: build/meta-piano-analysis/
+          if-no-files-found: warn
+          retention-days: 30

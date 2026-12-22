@@ -1,0 +1,206 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows build and test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Meta Piano measurement tools
+        run: python -m pip install --upgrade numpy soundfile
+
+      - name: Test measurement analysis and pure-synthesis contract
+        run: python -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Download and measure Meta Piano source bank
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
+          New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
+          gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
+          python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
+
+      - name: Upload measured Meta Piano parameter bank
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-piano-measured-parameter-bank
+          path: |
+            build/generated-data/MetaPianoData.h
+            build/generated-data/MetaPianoData.provenance.json
+            build/generated-data/MetaPianoMeasurements.json
+          retention-days: 30
+
+      - name: Build Steinberg validator
+        run: cmake --build build --config Release --target validator --parallel
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Run standalone renderer self-test
+        shell: pwsh
+        run: |
+          $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          if ($testProcess.ExitCode -ne 0) {
+            throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
+          }
+
+      - name: Package standalone Windows app
+        shell: pwsh
+        run: |
+          $app = Resolve-Path 'build/Release/fmvst_standalone.exe'
+          $packageRoot = 'Fmvst-Piano-Standalone-Windows-x64'
+          if (Test-Path $packageRoot) {
+            Remove-Item $packageRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
+          Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
+
+      - name: Upload standalone Windows app
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-standalone-windows
+          path: Fmvst-Piano-Standalone-Windows-x64.zip
+          retention-days: 14
+
+      - name: Run demo
+        shell: cmd
+        run: |
+          build\Release\piano_demo.exe
+          if not exist piano.wav exit /b 1
+          py -3 tools/validate_wav.py piano.wav
+
+      - name: Run Steinberg VST3 validator
+        shell: pwsh
+        run: |
+          $validator = Resolve-Path 'build/bin/Release/validator.exe'
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
+            Select-Object -First 1
+          if ($null -eq $bundle) {
+            throw 'VST3 bundle was not produced.'
+          }
+
+          $log = 'vst3-validator.log'
+          & $validator.Path $bundle.FullName *> $log
+          $validatorExitCode = $LASTEXITCODE
+          Get-Content $log
+
+          if ($validatorExitCode -ne 0) {
+            throw "VST3 validator exited with code $validatorExitCode."
+          }
+          if (-not (Select-String -Path $log -SimpleMatch 'tests passed, 0 tests failed')) {
+            throw 'VST3 validator did not report zero failed tests.'
+          }
+
+      - name: Test Windows VST3 installer
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
+            Select-Object -First 1
+          if ($null -eq $bundle) {
+            throw 'VST3 bundle was not produced.'
+          }
+          & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
+
+      - name: Package VST3 with installer scripts
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
+            Select-Object -First 1
+          if ($null -eq $bundle) {
+            throw 'VST3 bundle was not produced.'
+          }
+
+          $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File |
+            Where-Object { $_.Extension -eq '.vst3' } |
+            Select-Object -First 1
+          if ($null -eq $binary) {
+            throw 'VST3 binary is missing from the bundle.'
+          }
+
+          $packageRoot = 'Fmvst-Piano-Windows-x64-VST3'
+          if (Test-Path $packageRoot) {
+            Remove-Item $packageRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
+          Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
+          Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
+
+      - name: Upload VST3 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-windows-vst3
+          path: Fmvst-Piano-Windows-x64-VST3.zip
+          retention-days: 14
+
+      - name: Upload demo wav
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-demo-windows
+          path: piano.wav
+          retention-days: 7
+
+  release:
+    name: Package Windows source release
+    needs: [windows]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create release if RELEASE.md is present
+        shell: pwsh
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          if (!(Test-Path 'RELEASE.md')) {
+            Write-Host 'No RELEASE.md - skipping release.'
+            exit 0
+          }
+
+          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            Write-Host 'Empty release tag - skipping release.'
+            exit 0
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists."
+            exit 0
+          }
+
+          $archive = "Fmvst-Piano-$tag-source.zip"
+          git archive --format=zip --output=$archive HEAD
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to create source archive.'
+          }
+
+          gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md $archive
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to publish GitHub release.'
+          }
