@@ -107,6 +107,8 @@ try {
         [System.IO.File]::WriteAllText($partPath, $parts[$i], [System.Text.Encoding]::ASCII)
     }
 
+    Invoke-Checked -File 'git' -WorkingDirectory $tempRoot -Arguments @('config','user.name','grpiano source uploader')
+    Invoke-Checked -File 'git' -WorkingDirectory $tempRoot -Arguments @('config','user.email','grpiano-source-uploader@users.noreply.github.com')
     Invoke-Checked -File 'git' -WorkingDirectory $tempRoot -Arguments @('add','--','incoming/source-archive.parts')
     & git -C $tempRoot diff --cached --quiet
     if ($LASTEXITCODE -eq 0) { throw 'No changes detected; the same archive chunks may already be committed.' }
