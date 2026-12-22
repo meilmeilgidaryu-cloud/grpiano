@@ -222,7 +222,8 @@ jobs:
           $manifest = [ordered]@{
             Project = 'Fmvst Piano'
             BuildNumber = ${{ github.run_number }}
-            Commit = ${{ github.sha }}
+            Commit = (git rev-parse HEAD).Trim()
+            TriggerCommit = '${{ github.sha }}'
             TimestampUtc = (Get-Date).ToUniversalTime().ToString('o')
             Runner = 'windows-latest'
             Architecture = 'x64'
@@ -236,7 +237,10 @@ jobs:
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'BuildManifest.json'
           Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip' -Algorithm SHA256 |
-            ForEach-Object { '{0}  {1}' -f $_.Hash.ToLowerInvariant(), $_.Path | Split-Path -Leaf } |
+            ForEach-Object {
+              $artifactName = Split-Path -Leaf $_.Path
+              '{0}  {1}' -f $_.Hash.ToLowerInvariant(), $artifactName
+            } |
             Set-Content -Encoding ascii 'SHA256SUMS.txt'
 
       - name: Upload audio and build manifest
