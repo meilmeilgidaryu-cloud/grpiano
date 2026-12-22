@@ -17,6 +17,7 @@ concurrency:
 jobs:
   import-and-build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,7 +33,9 @@ jobs:
           @'
           import base64
           import hashlib
+          import io
           import pathlib
+          import shutil
           import zipfile
 
           root = pathlib.Path(".").resolve()
@@ -40,11 +43,9 @@ jobs:
           parts = sorted(parts_dir.glob("*.b64"))
           if not parts:
               raise SystemExit("No encoded source archive parts were found")
-          encoded_length = sum(len(part.read_text(encoding="ascii").strip()) for part in parts)
-          if encoded_length != 133468:
-              raise SystemExit(f"Encoded archive length mismatch: {encoded_length} != 133468")
-
           encoded = "".join(part.read_text(encoding="ascii").strip() for part in parts)
+          if len(encoded) != 133468:
+              raise SystemExit(f"Encoded archive length mismatch: {len(encoded)} != 133468")
           archive = base64.b64decode(encoded, validate=True)
           expected_size = 100099
           expected_sha256 = "43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d"
@@ -54,7 +55,7 @@ jobs:
           if actual_sha256 != expected_sha256:
               raise SystemExit(f"Archive SHA-256 mismatch: {actual_sha256}")
 
-          with zipfile.ZipFile(__import__("io").BytesIO(archive)) as zf:
+          with zipfile.ZipFile(io.BytesIO(archive)) as zf:
               bad = zf.testzip()
               if bad:
                   raise SystemExit(f"Corrupt ZIP member: {bad}")
@@ -72,7 +73,6 @@ jobs:
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   destination.write_bytes(zf.read(member))
 
-          import shutil
           shutil.rmtree(parts_dir)
           print(f"Imported {len(members)} files; SHA-256 {actual_sha256}")
           '@ | python -
@@ -90,12 +90,13 @@ jobs:
           } else {
             git commit -m "Import optimized piano source archive"
             git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw "Failed to commit imported source to main." }
           }
 
       - name: Install measurement dependencies
         run: python -m pip install --upgrade numpy soundfile
 
-      - name: Run Python tests
+      - name: Run Python measurement and synthesis-contract tests
         run: python -m unittest discover -s tests -p 'test_*.py'
 
       - name: Download and measure Meta Piano source bank
@@ -110,10 +111,22 @@ jobs:
           python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
           if ($LASTEXITCODE -ne 0) { throw "Meta Piano measurement generation failed." }
 
+      - name: Upload measured Meta Piano parameter bank
+        uses: actions/upload-artifact@v4
+        with:
+          name: grpiano-meta-piano-measured-parameter-bank
+          path: |
+            build/generated-data/MetaPianoData.h
+            build/generated-data/MetaPianoData.provenance.json
+            build/generated-data/MetaPianoMeasurements.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Configure Windows x64 Release
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
 
       - name: Build Steinberg validator and plugin
+        shell: pwsh
         run: |
           cmake --build build --config Release --target validator --parallel
           if ($LASTEXITCODE -ne 0) { throw "Steinberg validator build failed." }
@@ -123,11 +136,32 @@ jobs:
       - name: Run CTest
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Run standalone self-test
+      - name: Run standalone renderer self-test
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
-          if ($p.ExitCode -ne 0) { throw "Standalone self-test failed: $($p.ExitCode)" }
+          $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          if ($testProcess.ExitCode -ne 0) {
+            throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
+          }
+
+      - name: Package standalone Windows app
+        shell: pwsh
+        run: |
+          $app = Resolve-Path 'build/Release/fmvst_standalone.exe'
+          $packageRoot = 'Fmvst-Piano-Standalone-Windows-x64'
+          if (Test-Path $packageRoot) { Remove-Item $packageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
+          Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
+
+      - name: Upload standalone Windows app
+        uses: actions/upload-artifact@v4
+        with:
+          name: grpiano-standalone-windows-x64
+          path: Fmvst-Piano-Standalone-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run demo and validate WAV
         shell: cmd
@@ -150,6 +184,72 @@ jobs:
           if (-not (Select-String -Path $log -SimpleMatch 'tests passed, 0 tests failed')) {
             throw 'VST3 validator did not report zero failed tests.'
           }
+
+      - name: Test Windows VST3 installer
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' | Select-Object -First 1
+          if ($null -eq $bundle) { throw 'VST3 bundle was not produced.' }
+          & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
+          if ($LASTEXITCODE -ne 0) { throw "VST3 installer integration test failed." }
+
+      - name: Package VST3 with installer scripts
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' | Select-Object -First 1
+          if ($null -eq $bundle) { throw 'VST3 bundle was not produced.' }
+          $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File | Where-Object { $_.Extension -eq '.vst3' } | Select-Object -First 1
+          if ($null -eq $binary) { throw 'VST3 binary is missing from the bundle.' }
+          $packageRoot = 'Fmvst-Piano-Windows-x64-VST3'
+          if (Test-Path $packageRoot) { Remove-Item $packageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
+          Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
+          Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
+
+      - name: Upload VST3 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: grpiano-vst3-windows-x64
+          path: Fmvst-Piano-Windows-x64-VST3.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create build manifest and checksums
+        shell: pwsh
+        run: |
+          $manifest = [ordered]@{
+            Project = 'Fmvst Piano'
+            BuildNumber = ${{ github.run_number }}
+            Commit = ${{ github.sha }}
+            TimestampUtc = (Get-Date).ToUniversalTime().ToString('o')
+            Runner = 'windows-latest'
+            Architecture = 'x64'
+            Configuration = 'Release'
+            SIMD = 'AVX2/FMA3 (compile-time target; runtime verification is a separate test)'
+            SampleRateHz = 48000
+            Artifacts = @(
+              'Fmvst-Piano-Standalone-Windows-x64.zip',
+              'Fmvst-Piano-Windows-x64-VST3.zip'
+            )
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'BuildManifest.json'
+          Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip' -Algorithm SHA256 |
+            ForEach-Object { '{0}  {1}' -f $_.Hash.ToLowerInvariant(), $_.Path | Split-Path -Leaf } |
+            Set-Content -Encoding ascii 'SHA256SUMS.txt'
+
+      - name: Upload audio and build manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: grpiano-audio-and-build-manifest
+          path: |
+            piano.wav
+            BuildManifest.json
+            SHA256SUMS.txt
+            vst3-validator.log
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload Windows build diagnostics
         if: always()
