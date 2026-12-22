@@ -6,6 +6,7 @@ on:
     paths:
       - 'incoming/source-archive.parts/*.b64'
       - 'op1-main-avx2-optimized*.zip'
+      - '.github/workflows/import-source.yml'
   workflow_dispatch:
 
 permissions:
@@ -76,7 +77,13 @@ jobs:
                   relative = pathlib.Path(*path.parts[1:])
                   if not relative.parts or ".git" in relative.parts:
                       raise SystemExit(f"Unsafe archive path: {member.filename}")
-                  destination = (root / relative).resolve()
+                  # The workflow token cannot push newly added workflow YAMLs.
+                  # Keep archive workflow templates outside .github/workflows.
+                  if len(relative.parts) >= 3 and relative.parts[:2] == (".github", "workflows"):
+                      destination = root / "workflow-templates" / "source" / pathlib.Path(*relative.parts[2:])
+                  else:
+                      destination = root / relative
+                  destination = destination.resolve()
                   if root not in destination.parents:
                       raise SystemExit(f"Path traversal detected: {member.filename}")
                   destination.parent.mkdir(parents=True, exist_ok=True)
