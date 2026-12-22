@@ -20,8 +20,10 @@
 #include <iomanip>
 #include <memory>
 #include <iterator>
+#include <mutex>
 #include <numeric>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -417,8 +419,11 @@ private:
                 return 0;
 
             case WM_TIMER:
-                if (audioError.load() != MMSYSERR_NOERROR)
+                if (audioError.load() != MMSYSERR_NOERROR) {
                     setStatus(L"Audio output stopped. Close and reopen the app.");
+                } else if (audioPrimed.exchange(false)) {
+                    setStatus(L"Audio ready  |  Windows waveOut 48 kHz stereo");
+                }
                 return 0;
 
             case WM_GETMINMAXINFO: {
@@ -651,6 +656,14 @@ private:
     }
 
     void startAudio() {
+        audioWakeEvent.store(CreateEventW(nullptr, FALSE, FALSE, nullptr),
+                             std::memory_order_release);
+        if (audioWakeEvent.load(std::memory_order_acquire) == nullptr) {
+            audioError.store(MMSYSERR_NOMEM);
+            setStatus(L"Could not create Windows audio worker event");
+            return;
+        }
+
         WAVEFORMATEX format {};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 2;
@@ -666,11 +679,17 @@ private:
         if (openResult != MMSYSERR_NOERROR) {
             waveOut = nullptr;
             audioError.store(openResult);
+            stopAudio();
             setStatus(L"Could not open Windows audio output");
             return;
         }
 
-        for (auto& buffer : audioBuffers) {
+        audioBufferPrepared.fill(false);
+        completedBufferMask.store(0, std::memory_order_release);
+        audioPrimed.store(false, std::memory_order_release);
+
+        for (size_t i = 0; i < audioBuffers.size(); ++i) {
+            auto& buffer = audioBuffers[i];
             buffer.header = {};
             buffer.header.lpData = reinterpret_cast<LPSTR>(buffer.samples.data());
             buffer.header.dwBufferLength = static_cast<DWORD>(sizeof(buffer.samples));
@@ -682,14 +701,21 @@ private:
                 setStatus(L"Could not prepare Windows audio buffer");
                 return;
             }
-            ++preparedBufferCount;
+            audioBufferPrepared[i] = true;
         }
 
-        audioRunning.store(true);
-        for (auto& buffer : audioBuffers)
-            submitBuffer(buffer);
-        if (audioError.load() == MMSYSERR_NOERROR)
-            setStatus(L"Audio ready  |  Windows waveOut 48 kHz stereo");
+        // From this point onward the renderer is owned exclusively by the
+        // worker. The WinMM WOM_DONE callback never performs DSP work.
+        audioRunning.store(true, std::memory_order_release);
+        try {
+            audioWorker = std::thread(&App::audioRenderWorker, this);
+        } catch (...) {
+            audioError.store(MMSYSERR_NOMEM);
+            stopAudio();
+            setStatus(L"Could not start Windows audio render worker");
+            return;
+        }
+        setStatus(L"Audio starting  |  Windows waveOut 48 kHz stereo");
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
@@ -702,36 +728,146 @@ private:
     }
 
     void onAudioBufferDone(WAVEHDR* header) {
-        if (!audioRunning.load() || header == nullptr)
+        if (!audioRunning.load(std::memory_order_acquire) || header == nullptr)
             return;
+
+        for (size_t i = 0; i < audioBuffers.size(); ++i) {
+            if (&audioBuffers[i].header != header)
+                continue;
+
+            completedBufferMask.fetch_or(
+                static_cast<std::uint32_t>(1u << i), std::memory_order_release);
+            HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
+            if (wakeEvent != nullptr)
+                SetEvent(wakeEvent);
+            return;
+        }
+    }
+
+    bool queueAudioBuffer(AudioBuffer& buffer) {
+        std::lock_guard<std::mutex> lock(waveOutMutex);
+        if (!audioRunning.load(std::memory_order_acquire) || waveOut == nullptr)
+            return false;
+
+        const MMRESULT result = waveOutWrite(waveOut, &buffer.header, sizeof(buffer.header));
+        if (result != MMSYSERR_NOERROR) {
+            audioError.store(result, std::memory_order_release);
+            audioRunning.store(false, std::memory_order_release);
+            HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
+            if (wakeEvent != nullptr)
+                SetEvent(wakeEvent);
+            return false;
+        }
+        return true;
+    }
+
+    void audioRenderWorker() {
+        // Prime every buffer before starting playback. This prevents the first
+        // buffer from reaching the device while the other buffers are rendered.
         for (auto& buffer : audioBuffers) {
-            if (&buffer.header == header) {
-                submitBuffer(buffer);
+            if (!audioRunning.load(std::memory_order_acquire))
                 return;
+            renderer->renderPcm16(buffer.samples.data(), kAudioFrames);
+        }
+
+        for (auto& buffer : audioBuffers) {
+            if (!audioRunning.load(std::memory_order_acquire))
+                return;
+            if (!queueAudioBuffer(buffer))
+                return;
+        }
+        audioPrimed.store(true, std::memory_order_release);
+
+        while (audioRunning.load(std::memory_order_acquire)) {
+            HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
+            if (wakeEvent == nullptr)
+                break;
+
+            const DWORD waitResult = WaitForSingleObject(wakeEvent, INFINITE);
+            if (waitResult != WAIT_OBJECT_0) {
+                audioError.store(MMSYSERR_ERROR, std::memory_order_release);
+                audioRunning.store(false, std::memory_order_release);
+                break;
+            }
+
+            std::uint32_t completed = completedBufferMask.exchange(
+                0, std::memory_order_acq_rel);
+            while (completed != 0 && audioRunning.load(std::memory_order_acquire)) {
+                size_t index = 0;
+                while (index < audioBuffers.size() &&
+                       (completed & static_cast<std::uint32_t>(1u << index)) == 0)
+                    ++index;
+                if (index >= audioBuffers.size())
+                    break;
+
+                completed &= ~static_cast<std::uint32_t>(1u << index);
+                auto& buffer = audioBuffers[index];
+                renderer->renderPcm16(buffer.samples.data(), kAudioFrames);
+                if (!audioRunning.load(std::memory_order_acquire))
+                    break;
+                if (!queueAudioBuffer(buffer))
+                    return;
             }
         }
     }
 
-    void submitBuffer(AudioBuffer& buffer) {
-        if (!audioRunning.load() || waveOut == nullptr)
-            return;
-        renderer->renderPcm16(buffer.samples.data(), kAudioFrames);
-        const MMRESULT result = waveOutWrite(waveOut, &buffer.header, sizeof(buffer.header));
-        if (result != MMSYSERR_NOERROR)
-            audioError.store(result);
-    }
-
     void stopAudio() {
-        audioRunning.store(false);
-        if (waveOut != nullptr) {
-            waveOutReset(waveOut);
-            for (int i = 0; i < preparedBufferCount; ++i)
-                waveOutUnprepareHeader(waveOut, &audioBuffers[static_cast<size_t>(i)].header,
-                                       sizeof(WAVEHDR));
-            preparedBufferCount = 0;
-            waveOutClose(waveOut);
-            waveOut = nullptr;
+        audioRunning.store(false, std::memory_order_release);
+        audioPrimed.store(false, std::memory_order_release);
+
+        HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
+        if (wakeEvent != nullptr)
+            SetEvent(wakeEvent);
+
+        // Serialize device reset/close against the worker's short waveOutWrite
+        // section, but never hold this lock while rendering audio.
+        {
+            std::lock_guard<std::mutex> lock(waveOutMutex);
+            if (waveOut != nullptr) {
+                const MMRESULT resetResult = waveOutReset(waveOut);
+                if (resetResult != MMSYSERR_NOERROR)
+                    audioError.store(resetResult, std::memory_order_release);
+            }
         }
+
+        if (audioWorker.joinable())
+            audioWorker.join();
+
+        {
+            std::lock_guard<std::mutex> lock(waveOutMutex);
+            if (waveOut != nullptr) {
+                bool allHeadersUnprepared = true;
+                for (size_t i = 0; i < audioBuffers.size(); ++i) {
+                    if (!audioBufferPrepared[i])
+                        continue;
+                    const MMRESULT result = waveOutUnprepareHeader(
+                        waveOut, &audioBuffers[i].header, sizeof(WAVEHDR));
+                    if (result == MMSYSERR_NOERROR) {
+                        audioBufferPrepared[i] = false;
+                    } else {
+                        audioError.store(result, std::memory_order_release);
+                        allHeadersUnprepared = false;
+                    }
+                }
+
+                if (allHeadersUnprepared) {
+                    const MMRESULT closeResult = waveOutClose(waveOut);
+                    if (closeResult == MMSYSERR_NOERROR)
+                        waveOut = nullptr;
+                    else
+                        audioError.store(closeResult, std::memory_order_release);
+                }
+            }
+        }
+
+        // Keep the event alive until the waveOut handle has closed; a callback
+        // already in flight may have loaded the event immediately before stop.
+        if (waveOut == nullptr) {
+            HANDLE eventToClose = audioWakeEvent.exchange(nullptr, std::memory_order_acq_rel);
+            if (eventToClose != nullptr)
+                CloseHandle(eventToClose);
+        }
+        completedBufferMask.store(0, std::memory_order_release);
     }
 
     void paint() {
@@ -1086,12 +1222,17 @@ private:
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
+    std::array<bool, kAudioBufferCount> audioBufferPrepared {};
     std::array<Slider, 5> sliderData {};
     std::vector<UINT> midiDeviceIds;
     std::array<bool, 128> computerHeldNotes {};
     std::atomic<bool> audioRunning {false};
+    std::atomic<bool> audioPrimed {false};
     std::atomic<MMRESULT> audioError {MMSYSERR_NOERROR};
-    int preparedBufferCount = 0;
+    std::atomic<HANDLE> audioWakeEvent {nullptr};
+    std::atomic<std::uint32_t> completedBufferMask {0};
+    std::mutex waveOutMutex;
+    std::thread audioWorker;
     int mouseHeldNote = -1;
 };
 
