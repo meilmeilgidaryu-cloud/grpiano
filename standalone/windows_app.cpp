@@ -963,8 +963,10 @@ public:
 
         for (const int voiceCount : voiceCounts) {
             CommandQueue queue;
-            PianoRenderer benchmarkRenderer(queue);
-            benchmarkRenderer.prepare(kAudioRate);
+            // The renderer owns 64 measured voices; keep this multi-megabyte
+            // object off the Windows thread stack.
+            auto benchmarkRenderer = std::make_unique<PianoRenderer>(queue);
+            benchmarkRenderer->prepare(kAudioRate);
 
             // A relatively prime stride gives distinct notes across the keyboard.
             for (int voice = 0; voice < voiceCount; ++voice) {
@@ -974,7 +976,7 @@ public:
 
             std::array<short, kAudioFrames * 2> pcm {};
             for (int block = 0; block < warmupBlocks; ++block)
-                benchmarkRenderer.renderPcm16(pcm.data(), kAudioFrames);
+                benchmarkRenderer->renderPcm16(pcm.data(), kAudioFrames);
 
             std::vector<double> renderMs;
             renderMs.reserve(measuredBlocks);
