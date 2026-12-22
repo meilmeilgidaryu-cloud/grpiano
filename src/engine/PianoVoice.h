@@ -525,9 +525,20 @@ private:
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
         float measuredRatio[PianoModel::partials()] {};
         float measuredStereo[PianoModel::partials()] {};
+
+        // Ratio and stereo share the same time axis. Find the segment once,
+        // then interpolate both curves for every partial without repeated
+        // upper_bound searches (2 * 128 searches per voice per render chunk).
+        int partialSegment = 0;
+        float partialFraction = 0.f;
+        locateCurve(pianodata::kPartialTimes, PianoModel::partialPoints(),
+                    seconds, partialSegment, partialFraction);
         for (int h = 0; h < PianoModel::partials(); ++h) {
-            measuredRatio[h] = PianoModel::partialRatio(measured, h, seconds);
-            measuredStereo[h] = PianoModel::partialStereo(measured, h, seconds);
+            const auto& partial = measured.partial[h];
+            measuredRatio[h] = interpolateCurve(
+                partial.ratio, partialSegment, partialFraction);
+            measuredStereo[h] = interpolateCurve(
+                partial.stereo, partialSegment, partialFraction);
         }
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
