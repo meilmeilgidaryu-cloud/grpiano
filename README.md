@@ -4,24 +4,27 @@ Windows-first piano synthesizer project targeting Standalone and VST3, with AVX2
 
 ## Import the supplied source archive
 
-The repository includes a one-command Windows uploader and an automatic import/build workflow.
+The ZIP is imported through a deterministic text-chunk transport so that the binary bytes survive GitHub's text-file API.
 
 1. Install Git for Windows and GitHub CLI: https://cli.github.com/
 2. Sign in once: `gh auth login`
-3. Download or clone this repository, then run PowerShell:
+3. Run PowerShell from a clone of this repository:
 
 ```powershell
 .\tools\Upload-SourceArchive.ps1 -ArchivePath "C:\path\to\op1-main-avx2-optimized.zip" -Watch
 ```
 
-The script verifies the archive's expected size and SHA-256, pushes it to `incoming/source-archive.zip`, and can follow the GitHub Actions run. The workflow verifies the ZIP again, safely extracts the `op1-main/` project into the repository root, commits the imported source, then runs Windows x64 tests and builds.
+The uploader verifies the original archive's size and SHA-256, base64-encodes it, divides the text into 44 ordered chunks, and pushes those chunks to `incoming/source-archive.parts/`. The GitHub Actions workflow concatenates them in lexical filename order, decodes the original ZIP, verifies the same SHA-256 again, and safely extracts the `op1-main/` project.
 
-The expected archive is 100,099 bytes with SHA-256:
+Expected archive:
+- Size: 100,099 bytes
+- SHA-256: `43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d`
+- Base64 transport: 44 chunks
 
-`43f7529c4f560cbb64e6c5047fa7b826057617a5b4306676847b0781a5b81f3d`
+## Windows validation
 
-## CI
+After the source import, the workflow installs the Python measurement dependencies, runs Python tests, retrieves and measures the Meta Piano source bank, configures CMake for Windows x64 Release, builds Standalone and VST3 targets, runs CTest and the Standalone self-test, validates the demo WAV, runs the Steinberg VST3 validator, and uploads build diagnostics.
 
-- GitHub Actions workflow: `.github/workflows/import-source.yml`
-- The imported project's `.github/workflows/build.yml` handles subsequent pushes and pull requests.
-- Build and validation status is authoritative only after the Actions run completes.
+The imported source also includes its own build workflow for subsequent development commits.
+
+Actions: https://github.com/meilmeilgidaryu-cloud/grpiano/actions
