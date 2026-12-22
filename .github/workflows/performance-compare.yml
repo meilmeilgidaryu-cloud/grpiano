@@ -48,7 +48,7 @@ jobs:
       - name: Ensure pinned Meta Piano source archive
         shell: pwsh
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
           $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
