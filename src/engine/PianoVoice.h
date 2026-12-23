@@ -510,7 +510,11 @@ private:
 
     PianoModel::Interp measured {};
     // 32-byte aligned oscillator state for AVX2 loads/stores
-    alignas(32) std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
+    alignas(32) std::array<float, kOsc> re {}, im {}, cr {}, ci {}, radius {};
+    // Preserve double-precision phase coefficients so slowly changing partial
+    // frequencies can be advanced with a small-angle rotation rather than two
+    // transcendental calls per oscillator on every 32-frame render chunk.
+    alignas(32) std::array<double, kOsc> omega {}, phaseCos {}, phaseSin {};
     alignas(32) std::array<float, kOsc> baseGain {}, gl {}, gr {}, panScale {};
     alignas(32) std::array<double, kOsc> splitRatio {};
     alignas(32) std::array<float, PianoModel::partials()> partialDamperState {};
@@ -562,7 +566,8 @@ private:
     }
 
     void clearOscillator(int i) {
-        re[i] = im[i] = cr[i] = ci[i] = omega[i] = radius[i] = baseGain[i] = 0.f;
+        re[i] = im[i] = cr[i] = ci[i] = radius[i] = baseGain[i] = 0.f;
+        omega[i] = phaseCos[i] = phaseSin[i] = 0.0;
         gl[i] = gr[i] = panScale[i] = 0.f;
         splitRatio[i] = 1.0;
         partialIndex[i] = -1;
@@ -573,10 +578,12 @@ private:
             return;
         const int i = count++;
         const double om = 6.283185307179586 * hz / sr;
-        omega[i] = float(om);
+        omega[i] = om;
         radius[i] = 1.f;
-        cr[i] = float(std::cos(om));
-        ci[i] = float(std::sin(om));
+        phaseCos[i] = std::cos(om);
+        phaseSin[i] = std::sin(om);
+        cr[i] = float(phaseCos[i]);
+        ci[i] = float(phaseSin[i]);
         re[i] = std::cos(phase);
         im[i] = std::sin(phase);
         baseGain[i] = gain;
@@ -657,9 +664,38 @@ private:
                             * splitRatio[i]
                             * glideRatio;
             const double om = 6.283185307179586 * hz / sr;
-            omega[i] = float(om);
-            cr[i] = float(radius[i] * std::cos(om));
-            ci[i] = float(radius[i] * std::sin(om));
+            const double delta = om - omega[i];
+            if (delta != 0.0) {
+                if (std::fabs(delta) < 0.05) {
+                    // The measured ratio evolves smoothly between render
+                    // chunks. Evaluate sin/cos(delta) with double Horner
+                    // polynomials; the omitted terms are below double
+                    // precision throughout this small-angle interval.
+                    const double delta2 = delta * delta;
+                    const double deltaSin = delta * (1.0 + delta2 * (
+                        -1.0 / 6.0 + delta2 * (
+                        1.0 / 120.0 + delta2 * (
+                        -1.0 / 5040.0 + delta2 * (
+                        1.0 / 362880.0 + delta2 * (-1.0 / 39916800.0))))));
+                    const double deltaCos = 1.0 + delta2 * (
+                        -1.0 / 2.0 + delta2 * (
+                        1.0 / 24.0 + delta2 * (
+                        -1.0 / 720.0 + delta2 * (
+                        1.0 / 40320.0 + delta2 * (-1.0 / 3628800.0)))));
+                    const double oldCos = phaseCos[i];
+                    const double oldSin = phaseSin[i];
+                    phaseCos[i] = oldCos * deltaCos - oldSin * deltaSin;
+                    phaseSin[i] = oldSin * deltaCos + oldCos * deltaSin;
+                } else {
+                    // Pitch glide or an unusual frequency discontinuity:
+                    // reset from the reference implementation.
+                    phaseCos[i] = std::cos(om);
+                    phaseSin[i] = std::sin(om);
+                }
+                omega[i] = om;
+            }
+            cr[i] = float(radius[i] * phaseCos[i]);
+            ci[i] = float(radius[i] * phaseSin[i]);
             const float pan = std::clamp(
                 measuredStereo[harmonic] * panScale[i], -0.8f, 0.8f);
             gl[i] = 1.f - pan;
@@ -846,6 +882,8 @@ private:
                 cr[write] = cr[i];
                 ci[write] = ci[i];
                 omega[write] = omega[i];
+                phaseCos[write] = phaseCos[i];
+                phaseSin[write] = phaseSin[i];
                 radius[write] = radius[i];
                 baseGain[write] = baseGain[i];
                 gl[write] = gl[i];
