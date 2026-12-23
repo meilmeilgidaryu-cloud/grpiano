@@ -353,6 +353,40 @@ int main() {
     }
     check(std::isfinite(effectLeft) && std::isfinite(effectRight), "send effects remain finite after an impulse");
 
+    // Exercise the optimized one-wrap delay read at both extreme Chorus tap
+    // delays and at Echo's maximum delay across every supported sample rate.
+    for (const double sampleRate : {8000.0, 44100.0, 48000.0, 96000.0, 384000.0}) {
+        for (const double baseDelay : {0.001, 0.060}) {
+            Chorus edgeChorus;
+            edgeChorus.prepare(sampleRate);
+            edgeChorus.set(10.0, 0.010, baseDelay, 0.8);
+            bool chorusFinite = true;
+            const int chorusFrames = static_cast<int>(sampleRate * 0.25);
+            for (int frame = 0; frame < chorusFrames; ++frame) {
+                float left = 0.f, right = 0.f;
+                edgeChorus.process(frame == 0 ? 0.5f : 0.f, left, right);
+                chorusFinite = chorusFinite && std::isfinite(left) && std::isfinite(right);
+            }
+            check(chorusFinite,
+                  "Chorus minimum/maximum delay taps remain finite at supported sample rates");
+        }
+
+        for (const double delay : {0.005, 1.500}) {
+            Echo edgeEcho;
+            edgeEcho.prepare(sampleRate);
+            edgeEcho.set(delay, delay, 0.85);
+            bool echoFinite = true;
+            const int echoFrames = static_cast<int>(sampleRate * (delay + 0.10));
+            for (int frame = 0; frame < echoFrames; ++frame) {
+                float left = 0.f, right = 0.f;
+                edgeEcho.process(frame == 0 ? 0.5f : 0.f, left, right);
+                echoFinite = echoFinite && std::isfinite(left) && std::isfinite(right);
+            }
+            check(echoFinite,
+                  "Echo minimum/maximum delay taps remain finite at supported sample rates");
+        }
+    }
+
     if (failures != 0) { std::fprintf(stderr, "%d engine smoke test(s) failed\n", failures); return 1; }
     std::puts("all engine smoke tests passed");
     return 0;
