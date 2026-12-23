@@ -596,6 +596,56 @@ private:
         gr[i] = 1.f + balance;
     }
 
+    // Degree-23/22 Taylor sin/cos on a reduced [0, pi/2] interval.
+    // This avoids a libm call pair for every active partial at each 32-frame
+    // update. Frequencies outside [0, pi) retain the reference libm path.
+    static void fastSinCos(double angle, double& sine, double& cosine) {
+        constexpr double pi = 3.14159265358979323846264338327950288;
+        constexpr double halfPi = 1.57079632679489661923132169163975144;
+        if (!(angle >= 0.0 && angle < pi)) {
+            sine = std::sin(angle);
+            cosine = std::cos(angle);
+            return;
+        }
+
+        double x = angle;
+        double cosineSign = 1.0;
+        if (x > halfPi) {
+            x = pi - x;
+            cosineSign = -1.0;
+        }
+        const double x2 = x * x;
+
+        double sinPolynomial = -1.0 / 25852016738884976640000.0;
+        sinPolynomial = sinPolynomial * x2 + 1.0 / 51090942171709440000.0;
+        sinPolynomial = sinPolynomial * x2 - 1.0 / 121645100408832000.0;
+        sinPolynomial = sinPolynomial * x2 + 1.0 / 355687428096000.0;
+        sinPolynomial = sinPolynomial * x2 - 1.0 / 1307674368000.0;
+        sinPolynomial = sinPolynomial * x2 + 1.0 / 6227020800.0;
+        sinPolynomial = sinPolynomial * x2 - 1.0 / 39916800.0;
+        sinPolynomial = sinPolynomial * x2 + 1.0 / 362880.0;
+        sinPolynomial = sinPolynomial * x2 - 1.0 / 5040.0;
+        sinPolynomial = sinPolynomial * x2 + 1.0 / 120.0;
+        sinPolynomial = sinPolynomial * x2 - 1.0 / 6.0;
+        sinPolynomial = sinPolynomial * x2 + 1.0;
+
+        double cosPolynomial = -1.0 / 1124000727777607680000.0;
+        cosPolynomial = cosPolynomial * x2 + 1.0 / 2432902008176640000.0;
+        cosPolynomial = cosPolynomial * x2 - 1.0 / 6402373705728000.0;
+        cosPolynomial = cosPolynomial * x2 + 1.0 / 20922789888000.0;
+        cosPolynomial = cosPolynomial * x2 - 1.0 / 87178291200.0;
+        cosPolynomial = cosPolynomial * x2 + 1.0 / 479001600.0;
+        cosPolynomial = cosPolynomial * x2 - 1.0 / 3628800.0;
+        cosPolynomial = cosPolynomial * x2 + 1.0 / 40320.0;
+        cosPolynomial = cosPolynomial * x2 - 1.0 / 720.0;
+        cosPolynomial = cosPolynomial * x2 + 1.0 / 24.0;
+        cosPolynomial = cosPolynomial * x2 - 1.0 / 2.0;
+        cosPolynomial = cosPolynomial * x2 + 1.0;
+
+        sine = x * sinPolynomial;
+        cosine = cosineSign * cosPolynomial;
+    }
+
     void updateOscillatorFrequencies(float seconds) {
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
         // Only harmonics referenced by live oscillator lanes are consumed
@@ -658,8 +708,11 @@ private:
                             * glideRatio;
             const double om = 6.283185307179586 * hz / sr;
             omega[i] = float(om);
-            cr[i] = float(radius[i] * std::cos(om));
-            ci[i] = float(radius[i] * std::sin(om));
+            double sine = 0.0;
+            double cosine = 1.0;
+            fastSinCos(om, sine, cosine);
+            cr[i] = float(radius[i] * cosine);
+            ci[i] = float(radius[i] * sine);
             const float pan = std::clamp(
                 measuredStereo[harmonic] * panScale[i], -0.8f, 0.8f);
             gl[i] = 1.f - pan;
