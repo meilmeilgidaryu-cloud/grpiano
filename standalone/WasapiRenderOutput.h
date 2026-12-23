@@ -8,6 +8,7 @@
 #include <mmdeviceapi.h>
 #include <ksmedia.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -237,7 +238,7 @@ private:
             WAVEFORMATEX* closest = nullptr;
             const HRESULT result = audioClient_->IsFormatSupported(
                 exclusive_ ? AUDCLNT_SHAREMODE_EXCLUSIVE : AUDCLNT_SHAREMODE_SHARED,
-                candidate, &closest);
+                candidate, exclusive_ ? nullptr : &closest);
             if (closest != nullptr)
                 CoTaskMemFree(closest);
             if (result == S_OK) {
