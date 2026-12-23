@@ -64,10 +64,7 @@ public:
         count = 0;
         activePartialMask.fill(0);
         activePartialCount = 0;
-        // Spread periodic oscillator compaction across voices. Notes started
-        // together otherwise perform the same 128-lane scan on the same block,
-        // creating synchronized render-time spikes at higher polyphony.
-        blocks = static_cast<int>(stamp % 24u);
+        blocks = 0;
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
         softAmt = std::clamp(softPedal, 0.f, 1.f);
