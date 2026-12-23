@@ -107,6 +107,8 @@ jobs:
           }
           Get-Content 'AudioRenderBenchmark.csv'
           python tools/validate_render_benchmark.py AudioRenderBenchmark.csv
+          if (!(Test-Path 'AudioReleaseTailBenchmark.csv')) { throw 'Release-tail benchmark did not produce AudioReleaseTailBenchmark.csv.' }
+          python tools/validate_render_benchmark.py AudioReleaseTailBenchmark.csv
 
       - name: Package standalone Windows app
         shell: pwsh
@@ -217,11 +219,12 @@ jobs:
               'Fmvst-Piano-Standalone-Windows-x64.zip',
               'Fmvst-Piano-Windows-x64-VST3.zip',
               'piano.wav',
-              'AudioRenderBenchmark.csv'
+              'AudioRenderBenchmark.csv',
+              'AudioReleaseTailBenchmark.csv'
             )
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'BuildManifest.json'
-          Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip','piano.wav','AudioRenderBenchmark.csv' -Algorithm SHA256 |
+          Get-FileHash 'Fmvst-Piano-Standalone-Windows-x64.zip','Fmvst-Piano-Windows-x64-VST3.zip','piano.wav','AudioRenderBenchmark.csv','AudioReleaseTailBenchmark.csv' -Algorithm SHA256 |
             ForEach-Object {
               $artifactName = Split-Path -Leaf $_.Path
               '{0}  {1}' -f $_.Hash.ToLowerInvariant(), $artifactName
@@ -235,6 +238,7 @@ jobs:
           path: |
             piano.wav
             AudioRenderBenchmark.csv
+            AudioReleaseTailBenchmark.csv
             BuildManifest.json
             SHA256SUMS.txt
             vst3-validator.log
