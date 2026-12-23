@@ -444,7 +444,7 @@ private:
         uint32_t rng = 1;
     };
 
-    template <bool InitializeAccum, bool FullGroup>
+    template <bool InitializeAccum>
     inline void renderOscillatorGroupImpl(
         int i, int n,
         const float (&partialEnvelope)[kChunk][PianoModel::partials()],
@@ -463,12 +463,17 @@ private:
             pidx[lane] = partialIndex[i + lane];
 
         for (int k = 0; k < n; ++k) {
-            // The eight lanes are independent gathers from one sample-major
-            // envelope row. Preserve the same float multiply and subsequent
-            // accumulation order while eliminating the scalar lane staging.
-            const F8 env = FullGroup
-                ? F8::gather(&partialEnvelope[k][0], pidx)
-                : F8::gatherMasked(&partialEnvelope[k][0], pidx);
+            // Stage the exact source floats in lane order. On older AVX2
+            // microarchitectures scalar L1 loads can outperform gather; this
+            // keeps the original sample-major envelope and bit-identical values.
+            alignas(32) float envelopeLanes[8];
+            for (int lane = 0; lane < 8; ++lane) {
+                const int partial = pidx[lane];
+                envelopeLanes[lane] =
+                    partial >= 0 && partial < PianoModel::partials()
+                        ? partialEnvelope[k][partial] : 0.f;
+            }
+            const F8 env = F8::load(envelopeLanes);
             const F8 gain = env * bg;
 
             // Resonator step with FMA: nx = x*c - y*s; y = x*s + y*c.
@@ -494,10 +499,7 @@ private:
         int i, int n,
         const float (&partialEnvelope)[kChunk][PianoModel::partials()],
         float (&accum)[2][kChunk][8]) {
-        if (i + 8 <= count)
-            renderOscillatorGroupImpl<InitializeAccum, true>(i, n, partialEnvelope, accum);
-        else
-            renderOscillatorGroupImpl<InitializeAccum, false>(i, n, partialEnvelope, accum);
+        renderOscillatorGroupImpl<InitializeAccum>(i, n, partialEnvelope, accum);
     }
 
     PianoModel::Interp measured {};
