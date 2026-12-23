@@ -305,29 +305,26 @@ public:
             const float damperGain = damping ? bodyDamper : 1.f;
             noteEnvelope[k] = commonEnvelope * killGain * damperGain;
 
-            // Each sample uses the same measured time segment for every partial.
-            // Transposed curves make the active partial interpolation a compact
-            // SIMD load/store instead of scalar AoS reads and sparse envelope writes.
+            // The transposed cache keeps all active partial curves contiguous.
+            // Retain the original scalar interpolation and multiplication order
+            // exactly: this avoids any FMA/reassociation differences in rendered PCM.
             const float* amplitude0 = partialAmplitudeByPoint.data()
                 + static_cast<std::size_t>(partialSegment) * kPartialStride;
             const float* amplitude1 = partialAmplitudeByPoint.data()
                 + static_cast<std::size_t>(partialSegment + 1) * kPartialStride;
-            for (int slot = 0; slot < partialPaddedCount; slot += 8) {
-                const F8 a0 = F8::load(amplitude0 + slot);
-                const F8 a1 = F8::load(amplitude1 + slot);
-                const F8 partial = a0 + (a1 - a0) * F8::set(partialFraction);
-
-                F8 envelope = F8::set(commonEnvelope) * partial;
-                envelope = envelope * F8::set(masterGain);
-                if (damping)
-                    envelope = envelope * F8::load(partialDamper.data() + slot);
-                envelope = envelope * F8::set(killGain);
-                envelope.store(&partialEnvelope[k][slot]);
-
+#if defined(_MSC_VER)
+#pragma loop(no_vector)
+#endif
+            for (int slot = 0; slot < activePartialCount; ++slot) {
+                const float partial = amplitude0[slot]
+                    + (amplitude1[slot] - amplitude0[slot]) * partialFraction;
                 if (damping) {
-                    const F8 currentDamper = F8::load(partialDamper.data() + slot);
-                    const F8 damperStep = F8::load(partialDamperStepActive.data() + slot);
-                    (currentDamper * damperStep).store(partialDamper.data() + slot);
+                    partialEnvelope[k][slot] = commonEnvelope * partial * masterGain
+                        * partialDamper[slot] * killGain;
+                    partialDamper[slot] *= partialDamperStepActive[slot];
+                } else {
+                    partialEnvelope[k][slot] = commonEnvelope * partial
+                        * masterGain * killGain;
                 }
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
