@@ -69,6 +69,52 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertNotIn("PianoModel::lookup(", render_body)
         self.assertIn("measured = PianoModel::lookup(", voice)
 
+    def test_automatic_diagnostic_captures_all_64_sustained_voices(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+
+        begin = source.index("case 540:")
+        release = source.index("case 630:", begin)
+        held_block = source[begin:release]
+        self.assertIn("for (int channel = 0; channel < 16; ++channel)", held_block)
+        self.assertIn(
+            "commands.push({kControlChange, channel, 64, 127, 0.0f});",
+            held_block,
+        )
+
+        pedal_off = source.index("case 660:")
+        default_case = source.index("default:", pedal_off)
+        pedal_off_block = source[pedal_off:default_case]
+        self.assertIn("for (int channel = 0; channel < 16; ++channel)", pedal_off_block)
+        self.assertIn(
+            "commands.push({kControlChange, channel, 64, 0, 0.0f});",
+            pedal_off_block,
+        )
+
+    def test_automatic_diagnostic_csv_uses_real_record_line_breaks(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        expected = (
+            r'csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\\n";',
+            r'csv << "630,6.720000,note_off,64-voice stress chord released while sustain is held\\n";',
+            r'csv << "660,7.040000,sustain_off,64-voice stress chord release tail\\n";',
+            r'csv << "1125,12.000000,capture_end,full capture length\\n";',
+        )
+        for line in expected:
+            with self.subTest(line=line):
+                self.assertNotIn(line, source)
+
+        self.assertIn(
+            r'csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\n";',
+            source,
+        )
+        self.assertIn(
+            r'csv << "\\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"',
+            source,
+        )
+        self.assertIn(
+            r'<< renderMaxMs << \'\n\';',
+            source,
+        )
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"

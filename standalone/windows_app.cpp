@@ -975,8 +975,10 @@ private:
             case 540:
                 // True 64-note stress chord spanning the full measured keyboard.
                 // Four notes are distributed over each of the 16 MIDI channels;
-                // the renderer therefore has to keep all 64 voices active.
-                commands.push({kControlChange, 0, 64, 127, 0.0f});
+                // sustain is engaged on every channel so the entire 64-voice tail
+                // exercises the sustained-note release path.
+                for (int channel = 0; channel < 16; ++channel)
+                    commands.push({kControlChange, channel, 64, 127, 0.0f});
                 for (int note = 21; note <= 84; ++note) {
                     const int voiceIndex = note - 21;
                     const int channel = voiceIndex & 15;
@@ -992,7 +994,8 @@ private:
                 }
                 break;
             case 660:
-                commands.push({kControlChange, 0, 64, 0, 0.0f});
+                for (int channel = 0; channel < 16; ++channel)
+                    commands.push({kControlChange, channel, 64, 0, 0.0f});
                 break;
             default:
                 break;
@@ -1221,13 +1224,13 @@ private:
         csv << "336,3.584000,sustain_off,wide chord release tail\n";
         csv << "390,4.160000,note_on,single mid-high note: MIDI 69\n";
         csv << "435,4.640000,note_off,final note release; remaining capture is reverb and decay tail\n";
-        csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\\n";
-        csv << "630,6.720000,note_off,64-voice stress chord released while sustain is held\\n";
-        csv << "660,7.040000,sustain_off,64-voice stress chord release tail\\n";
-        csv << "1125,12.000000,capture_end,full capture length\\n";
+        csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\n";
+        csv << "630,6.720000,note_off,64-voice stress chord released while sustain is held\n";
+        csv << "660,7.040000,sustain_off,64-voice stress chord release tail\n";
+        csv << "1125,12.000000,capture_end,full capture length\n";
 
-        csv << "\\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"
-               "nonzero_sample_percent,render_p95_ms,render_max_ms\\n";
+        csv << "\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"
+               "nonzero_sample_percent,render_p95_ms,render_max_ms\n";
         struct DiagnosticSegment {
             const char* name;
             std::uint32_t firstBlock;
@@ -1301,7 +1304,7 @@ private:
                 << std::fixed << std::setprecision(3) << rms << ','
                 << std::setprecision(3) << nonzeroPercent << ','
                 << std::setprecision(4) << renderP95Ms << ','
-                << renderMaxMs << '\\n';
+                << renderMaxMs << '\n';
         }
         csv.flush();
         return csv.good();
