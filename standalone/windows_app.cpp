@@ -444,6 +444,18 @@ public:
             DeleteObject(uiBackgroundBrush);
         if (uiControlBrush != nullptr)
             DeleteObject(uiControlBrush);
+        if (uiCardBrush != nullptr)
+            DeleteObject(uiCardBrush);
+        if (uiRaisedBrush != nullptr)
+            DeleteObject(uiRaisedBrush);
+        if (uiBorderPen != nullptr)
+            DeleteObject(uiBorderPen);
+        if (uiAccentPen != nullptr)
+            DeleteObject(uiAccentPen);
+        if (uiTitleFont != nullptr)
+            DeleteObject(uiTitleFont);
+        if (uiSmallFont != nullptr)
+            DeleteObject(uiSmallFont);
     }
 
     int run(HINSTANCE instance, int showCommand) {
@@ -459,9 +471,13 @@ public:
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
             return 1;
 
+        // Compact, fixed-size instrument surface. The client layout is
+        // designed around an 800 x 600 outer window rather than scaling down
+        // the previous wide desktop layout.
         hwnd = CreateWindowExW(
-            0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 740,
+            0, kWindowClass, kWindowTitle,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            CW_USEDEFAULT, CW_USEDEFAULT, 800, 600,
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
@@ -552,7 +568,8 @@ private:
                 return 0;
 
             case WM_LBUTTONDOWN:
-                handleMouseDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                if (!handleNavigationClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)))
+                    handleMouseDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                 return 0;
 
             case WM_LBUTTONUP:
@@ -606,13 +623,6 @@ private:
                 }
                 return 0;
 
-            case WM_GETMINMAXINFO: {
-                auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-                info->ptMinTrackSize.x = 980;
-                info->ptMinTrackSize.y = 730;
-                return 0;
-            }
-
             case WM_SIZE:
                 layoutControls();
                 return 0;
@@ -630,15 +640,27 @@ private:
         }
     }
 
+    enum class UiPage : int { Play = 0, Audio = 1, Diagnostics = 2 };
+
     void initializeUi() {
         INITCOMMONCONTROLSEX controls {};
         controls.dwSize = sizeof(controls);
         controls.dwICC = ICC_BAR_CLASSES;
         InitCommonControlsEx(&controls);
 
-        uiBackgroundBrush = CreateSolidBrush(RGB(22, 25, 31));
-        uiControlBrush = CreateSolidBrush(RGB(36, 43, 53));
-        uiFont = CreateFontW(-16, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+        uiBackgroundBrush = CreateSolidBrush(RGB(12, 17, 26));
+        uiControlBrush = CreateSolidBrush(RGB(28, 39, 54));
+        uiCardBrush = CreateSolidBrush(RGB(19, 28, 41));
+        uiRaisedBrush = CreateSolidBrush(RGB(25, 37, 52));
+        uiBorderPen = CreatePen(PS_SOLID, 1, RGB(47, 63, 82));
+        uiAccentPen = CreatePen(PS_SOLID, 2, RGB(75, 211, 190));
+        uiFont = CreateFontW(-15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        uiTitleFont = CreateFontW(-27, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        uiSmallFont = CreateFontW(-11, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         HFONT font = uiFont != nullptr
@@ -657,10 +679,13 @@ private:
             return child;
         };
 
-        audioOutputLabel = makeChild(0, L"STATIC", L"DRIVER", SS_LEFT, 24, 20, 96, 24, 2103);
+        // Audio routing lives on its own page so device names never compete
+        // with the note keyboard or the tone controls for horizontal space.
+        audioOutputLabel = makeChild(0, L"STATIC", L"DRIVER", SS_LEFT,
+            40, 20, 100, 22, 2103);
         audioBackendCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
-            130, 16, 170, 240, kAudioBackendComboId);
+            40, 16, 220, 240, kAudioBackendComboId);
         SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(L"Windows (WinMM)"));
         SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
@@ -670,38 +695,40 @@ private:
         SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(L"ASIO (SDK/license pending)"));
         SendMessageW(audioBackendCombo, CB_SETCURSEL, audioBackend, 0);
-        audioDeviceLabel = makeChild(0, L"STATIC", L"DEVICE", SS_LEFT, 310, 20, 70, 24, kAudioDeviceLabelId);
+
+        audioDeviceLabel = makeChild(0, L"STATIC", L"OUTPUT DEVICE", SS_LEFT,
+            300, 20, 160, 22, kAudioDeviceLabelId);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
-            380, 16, 270, 240, kAudioDeviceComboId);
-        audioBufferLabel = makeChild(0, L"STATIC", L"BUFFER", SS_LEFT, 658, 20, 58, 24, 2109);
+            300, 16, 420, 240, kAudioDeviceComboId);
+        audioBufferLabel = makeChild(0, L"STATIC", L"BUFFER SIZE", SS_LEFT,
+            40, 250, 120, 22, 2109);
         audioBufferCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
-            716, 16, 112, 220, kAudioBufferComboId);
+            40, 246, 160, 220, kAudioBufferComboId);
         audioApplyButton = makeChild(0, L"BUTTON", L"APPLY",
-            BS_OWNERDRAW | WS_TABSTOP, 838, 16, 62, 28, kAudioApplyButtonId);
+            BS_OWNERDRAW | WS_TABSTOP, 220, 246, 104, 32, kAudioApplyButtonId);
         audioRefreshButton = makeChild(0, L"BUTTON", L"REFRESH",
-            BS_OWNERDRAW | WS_TABSTOP, 910, 16, 62, 28, kAudioRefreshButtonId);
-        statusLabel = makeChild(0, L"STATIC", L"Opening Windows audio output...",
-            SS_LEFT, 24, 51, 1000, 22, 2114);
+            BS_OWNERDRAW | WS_TABSTOP, 340, 246, 104, 32, kAudioRefreshButtonId);
 
-        makeChild(0, L"STATIC", L"MIDI INPUT", SS_LEFT, 24, 82, 100, 24, 2100);
+        statusLabel = makeChild(0, L"STATIC", L"Opening Windows audio output...",
+            SS_LEFT, 40, 332, 680, 40, 2114);
+
         midiCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
-            130, 76, 330, 220, 2101);
+            530, 188, 218, 220, 2101);
         midiStatusLabel = makeChild(0, L"STATIC", L"On-screen keyboard ready",
-            SS_LEFT, 485, 82, 500, 22, kMidiStatusLabelId);
+            SS_LEFT, 530, 216, 218, 32, kMidiStatusLabelId);
 
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
-            const int y = 190 + static_cast<int>(i) * 53;
             slider.valueLabel = makeChild(0, L"STATIC", L"",
-                SS_RIGHT, 900, y, 70, 22, slider.controlId + 100);
+                SS_RIGHT, 430, 0, 52, 18, slider.controlId + 100);
             slider.titleLabel = makeChild(0, L"STATIC", slider.title, SS_LEFT,
-                650, y, 240, 22, slider.controlId + 200);
+                40, 0, 330, 18, slider.controlId + 200);
             slider.track = makeChild(0, TRACKBAR_CLASSW, L"",
                 TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                650, y + 22, 320, 29, slider.controlId);
+                40, 0, 440, 26, slider.controlId);
             SendMessageW(slider.track, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
             SendMessageW(slider.track, TBM_SETPOS, TRUE, slider.defaultValue);
             SendMessageW(slider.track, TBM_SETLINESIZE, 0, 1);
@@ -711,29 +738,30 @@ private:
                            slider.defaultValue / 100.0f});
         }
 
-        sustainLabel = makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
-            650, 463, 150, 22, 2204);
+        sustainLabel = makeChild(0, L"STATIC", L"SUSTAIN DEPTH", SS_LEFT,
+            530, 252, 150, 18, 2204);
         sustainValueLabel = makeChild(0, L"STATIC", L"0%",
-            SS_RIGHT, 830, 463, 50, 22, 2205);
+            SS_RIGHT, 700, 252, 48, 18, 2205);
         sustainTrack = makeChild(0, TRACKBAR_CLASSW, L"",
             TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-            650, 484, 180, 28, 2201);
+            530, 270, 218, 28, 2201);
         SendMessageW(sustainTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendMessageW(sustainTrack, TBM_SETPOS, TRUE, 0);
         SendMessageW(sustainTrack, TBM_SETLINESIZE, 0, 1);
         SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 850, 466, 110, 28, 2202);
+            BS_AUTOCHECKBOX | WS_TABSTOP, 530, 304, 218, 28, 2202);
         diagnosticButton = makeChild(0, L"BUTTON", L"RUN AUTOMATIC DIAGNOSIS",
-            BS_OWNERDRAW | WS_TABSTOP, 24, 218, 290, 38,
+            BS_OWNERDRAW | WS_TABSTOP, 40, 236, 300, 42,
             kAutomaticDiagnosticButtonId);
-        makeChild(0, L"STATIC", L"12-second low / mid / high, chords, 64-voice stress and release tails",
-            SS_LEFT, 24, 266, 600, 24, 2207);
-        makeChild(0, L"STATIC", L"Close other audio apps for a clean endpoint loopback recording.",
-            SS_LEFT, 24, 292, 560, 24, 2208);
 
         layoutControls();
         SetFocus(hwnd);
+    }
+
+    void showControl(HWND control, bool visible) const {
+        if (control != nullptr)
+            ShowWindow(control, visible ? SW_SHOW : SW_HIDE);
     }
 
     void layoutControls() {
@@ -742,67 +770,98 @@ private:
         RECT client {};
         GetClientRect(hwnd, &client);
         const int width = client.right - client.left;
-        if (width <= 0)
+        const int height = client.bottom - client.top;
+        if (width <= 0 || height <= 0)
             return;
 
         const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        const int refreshWidth = 72;
-        const int applyWidth = 66;
-        const int gap = 8;
-        const int rightMargin = 24;
-        const int refreshX = std::max(900, width - rightMargin - refreshWidth);
-        const int applyX = refreshX - gap - applyWidth;
-        const int bufferX = applyX - gap - 112;
-        const int bufferLabelX = bufferX - 58;
-        const int deviceX = 380;
-        const int deviceWidth = std::max(180, bufferLabelX - 12 - deviceX);
+        const int margin = 20;
+        const int right = width - margin;
+        const int gap = 16;
+        const int leftPanelWidth = std::max(360, (width - 2 * margin - gap) * 63 / 100);
+        const int leftPanelRight = margin + leftPanelWidth;
+        const int rightPanelLeft = leftPanelRight + gap;
+        const int rightPanelWidth = std::max(210, right - rightPanelLeft);
+        const int contentTop = 126;
+        const int contentBottom = height - 154;
 
-        if (audioOutputLabel != nullptr)
-            SetWindowPos(audioOutputLabel, nullptr, 24, 20, 96, 24, flags);
-        if (audioBackendCombo != nullptr)
-            SetWindowPos(audioBackendCombo, nullptr, 130, 16, 170, 240, flags);
-        if (audioDeviceLabel != nullptr)
-            SetWindowPos(audioDeviceLabel, nullptr, 310, 20, 70, 24, flags);
-        if (audioDeviceCombo != nullptr)
-            SetWindowPos(audioDeviceCombo, nullptr, deviceX, 16, deviceWidth, 240, flags);
-        if (audioBufferLabel != nullptr)
-            SetWindowPos(audioBufferLabel, nullptr, bufferLabelX, 20, 58, 24, flags);
-        if (audioBufferCombo != nullptr)
-            SetWindowPos(audioBufferCombo, nullptr, bufferX, 16, 112, 220, flags);
-        if (audioApplyButton != nullptr)
-            SetWindowPos(audioApplyButton, nullptr, applyX, 16, applyWidth, 28, flags);
-        if (audioRefreshButton != nullptr)
-            SetWindowPos(audioRefreshButton, nullptr, refreshX, 16, refreshWidth, 28, flags);
-        if (statusLabel != nullptr)
-            SetWindowPos(statusLabel, nullptr, 24, 51, std::max(200, width - 48), 22, flags);
-        if (midiStatusLabel != nullptr)
-            SetWindowPos(midiStatusLabel, nullptr, 485, 82, std::max(180, width - 509), 22, flags);
+        const bool playPage = currentPage == UiPage::Play;
+        const bool audioPage = currentPage == UiPage::Audio;
+        const bool diagnosticsPage = currentPage == UiPage::Diagnostics;
 
-        const int panelLeft = std::max(620, width - 470);
-        const int panelWidth = std::max(300, width - rightMargin - panelLeft);
+        auto place = [&](HWND control, int x, int y, int w, int h, bool visible) {
+            if (control == nullptr)
+                return;
+            SetWindowPos(control, nullptr, x, y, w, h, flags);
+            showControl(control, visible);
+        };
+
+        // Play page: five tone controls and pedal/MIDI access fit without
+        // scrolling at the fixed window size.
+        place(midiCombo, rightPanelLeft + 18, 188, rightPanelWidth - 36, 25, playPage);
+        place(midiStatusLabel, rightPanelLeft + 18, 216, rightPanelWidth - 36, 30, playPage);
+        place(sustainLabel, rightPanelLeft + 18, 252, rightPanelWidth - 84, 18, playPage);
+        place(sustainValueLabel, right - 64, 252, 46, 18, playPage);
+        place(sustainTrack, rightPanelLeft + 16, 272, rightPanelWidth - 32, 28, playPage);
+        place(softCheck, rightPanelLeft + 16, 306, rightPanelWidth - 32, 26, playPage);
+
+        const int sliderLeft = margin + 18;
+        const int sliderWidth = leftPanelWidth - 36;
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
-            const int y = 190 + static_cast<int>(i) * 53;
-            if (slider.titleLabel != nullptr)
-                SetWindowPos(slider.titleLabel, nullptr, panelLeft, y,
-                             std::max(120, panelWidth - 78), 22, flags);
-            if (slider.valueLabel != nullptr)
-                SetWindowPos(slider.valueLabel, nullptr, panelLeft + panelWidth - 70,
-                             y, 70, 22, flags);
-            if (slider.track != nullptr)
-                SetWindowPos(slider.track, nullptr, panelLeft, y + 22, panelWidth, 29, flags);
+            const int y = contentTop + 54 + static_cast<int>(i) * 41;
+            place(slider.titleLabel, sliderLeft, y, sliderWidth - 56, 18, playPage);
+            place(slider.valueLabel, sliderLeft + sliderWidth - 52, y, 52, 18, playPage);
+            place(slider.track, sliderLeft, y + 17, sliderWidth, 25, playPage);
         }
-        if (sustainLabel != nullptr)
-            SetWindowPos(sustainLabel, nullptr, panelLeft, 463, 150, 22, flags);
-        if (sustainValueLabel != nullptr)
-            SetWindowPos(sustainValueLabel, nullptr, panelLeft + panelWidth - 62,
-                         463, 62, 22, flags);
-        if (sustainTrack != nullptr)
-            SetWindowPos(sustainTrack, nullptr, panelLeft, 484,
-                         std::max(130, panelWidth - 140), 28, flags);
-        if (softCheck != nullptr)
-            SetWindowPos(softCheck, nullptr, panelLeft + panelWidth - 122,
-                         466, 122, 28, flags);
+
+        // Audio page: controls are deliberately grouped into two clean rows.
+        place(audioOutputLabel, margin + 18, contentTop + 54, 200, 18, audioPage);
+        place(audioBackendCombo, margin + 18, contentTop + 76, 235, 27, audioPage);
+        place(audioDeviceLabel, margin + 280, contentTop + 54,
+              std::max(150, right - (margin + 280)), 18, audioPage);
+        place(audioDeviceCombo, margin + 280, contentTop + 76,
+              std::max(150, right - (margin + 280)), 27, audioPage);
+        place(audioBufferLabel, margin + 18, contentTop + 142, 160, 18, audioPage);
+        place(audioBufferCombo, margin + 18, contentTop + 164, 160, 27, audioPage);
+        place(audioApplyButton, margin + 198, contentTop + 162, 100, 32, audioPage);
+        place(audioRefreshButton, margin + 312, contentTop + 162, 100, 32, audioPage);
+
+        const int statusY = diagnosticsPage ? contentTop + 214
+            : audioPage ? contentTop + 218 : contentBottom - 48;
+        const int statusX = diagnosticsPage ? margin + 18
+            : audioPage ? margin + 18 : rightPanelLeft + 18;
+        const int statusWidth = diagnosticsPage || audioPage
+            ? width - 2 * margin - 36 : rightPanelWidth - 36;
+        place(statusLabel, statusX, statusY, std::max(140, statusWidth), 42,
+              true);
+
+        place(diagnosticButton, margin + 18, contentTop + 108, 300, 42,
+              diagnosticsPage);
+
+        // Every child control is positioned from the actual client rectangle;
+        // the fixed 800 x 600 surface remains safe if Windows DPI metrics vary.
+        rebuildKeyboardGeometry(client);
+    }
+
+    bool handleNavigationClick(int x, int y) {
+        if (y < 72 || y > 112 || x < 20 || x > 380)
+            return false;
+        UiPage next = currentPage;
+        if (x < 124)
+            next = UiPage::Play;
+        else if (x < 238)
+            next = UiPage::Audio;
+        else if (x < 380)
+            next = UiPage::Diagnostics;
+        else
+            return false;
+        if (next != currentPage) {
+            currentPage = next;
+            layoutControls();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return true;
     }
 
     void setStatus(const wchar_t* text) {
@@ -860,20 +919,17 @@ private:
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         const UINT id = static_cast<UINT>(item.CtlID);
-        COLORREF fill = id == kAutomaticDiagnosticButtonId
-            ? RGB(38, 126, 116) : id == kAudioApplyButtonId
-                ? RGB(49, 119, 190) : RGB(57, 68, 82);
-        if (pressed)
-            fill = RGB(34, 82, 120);
-        if (disabled)
-            fill = RGB(61, 67, 75);
-
+        const COLORREF fill = disabled ? RGB(48, 57, 70)
+            : pressed ? RGB(33, 117, 115)
+            : id == kAutomaticDiagnosticButtonId ? RGB(36, 142, 132)
+            : id == kAudioApplyButtonId ? RGB(55, 126, 190)
+            : RGB(43, 59, 78);
         HBRUSH brush = CreateSolidBrush(fill);
         HPEN pen = CreatePen(PS_SOLID, 1, fill);
         HGDIOBJ oldBrush = SelectObject(item.hDC, brush);
         HGDIOBJ oldPen = SelectObject(item.hDC, pen);
         RoundRect(item.hDC, item.rcItem.left, item.rcItem.top,
-                  item.rcItem.right, item.rcItem.bottom, 9, 9);
+                  item.rcItem.right, item.rcItem.bottom, 10, 10);
         SelectObject(item.hDC, oldBrush);
         SelectObject(item.hDC, oldPen);
         DeleteObject(brush);
@@ -882,7 +938,7 @@ private:
         wchar_t caption[128] {};
         GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
         SetBkMode(item.hDC, TRANSPARENT);
-        SetTextColor(item.hDC, disabled ? RGB(160, 166, 174) : RGB(249, 251, 253));
+        SetTextColor(item.hDC, disabled ? RGB(137, 150, 165) : RGB(245, 250, 255));
         HGDIOBJ oldFont = nullptr;
         if (uiFont != nullptr)
             oldFont = SelectObject(item.hDC, uiFont);
@@ -2736,37 +2792,186 @@ private:
             writeAudioDiagnostics();
     }
 
+    void drawText(HDC dc, const wchar_t* text, RECT rect,
+                  COLORREF color, HFONT font = nullptr,
+                  UINT format = DT_LEFT | DT_VCENTER | DT_SINGLELINE) const {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        HGDIOBJ oldFont = nullptr;
+        if (font != nullptr)
+            oldFont = SelectObject(dc, font);
+        DrawTextW(dc, text, -1, &rect, format);
+        if (oldFont != nullptr)
+            SelectObject(dc, oldFont);
+    }
+
+    void drawRoundedPanel(HDC dc, const RECT& rect, HBRUSH brush) const {
+        HGDIOBJ oldBrush = SelectObject(dc, brush);
+        HGDIOBJ oldPen = SelectObject(dc, uiBorderPen);
+        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, 14, 14);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+    }
+
     void paint() {
         PAINTSTRUCT ps {};
-        HDC dc = BeginPaint(hwnd, &ps);
+        HDC target = BeginPaint(hwnd, &ps);
         RECT client {};
         GetClientRect(hwnd, &client);
 
-        HBRUSH background = CreateSolidBrush(RGB(22, 25, 31));
-        FillRect(dc, &client, background);
-        DeleteObject(background);
+        // Double-buffer the 800 x 600 canvas to keep the custom panels and
+        // keyboard visually stable while notes are pressed rapidly.
+        HDC dc = CreateCompatibleDC(target);
+        HBITMAP bitmap = CreateCompatibleBitmap(target,
+            std::max(1L, client.right), std::max(1L, client.bottom));
+        HGDIOBJ oldBitmap = bitmap != nullptr ? SelectObject(dc, bitmap) : nullptr;
+        FillRect(dc, &client, uiBackgroundBrush);
 
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(238, 241, 245));
+        const int width = client.right;
+        const int height = client.bottom;
+        const RECT headerAccent {20, 18, 24, 56};
+        HBRUSH accentBrush = CreateSolidBrush(RGB(75, 211, 190));
+        FillRect(dc, &headerAccent, accentBrush);
+        DeleteObject(accentBrush);
 
-        RECT heading {24, 111, 640, 149};
-        HFONT large = CreateFontW(30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        HGDIOBJ oldFont = SelectObject(dc, large);
-        DrawTextW(dc, L"Fmvst Piano", -1, &heading, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, oldFont);
-        DeleteObject(large);
+        drawText(dc, L"FMVST", RECT{34, 14, 118, 38},
+                 RGB(90, 221, 199), uiSmallFont);
+        drawText(dc, L"Piano", RECT{34, 31, 145, 59},
+                 RGB(240, 246, 252), uiTitleFont);
+        drawText(dc, L"MEASURED ACOUSTIC ENGINE  /  88-KEY INSTRUMENT",
+                 RECT{148, 30, width - 170, 53},
+                 RGB(133, 151, 174), uiSmallFont);
 
-        SetTextColor(dc, RGB(165, 176, 190));
-        RECT tagline {24, 149, 635, 175};
-        DrawTextW(dc, L"Measured piano engine  |  88-key range  |  48 kHz stereo",
-                  -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT instructions {24, 174, 640, 199};
-        DrawTextW(dc, L"Click keys or use MIDI / computer keyboard. Space = full sustain.",
-                  -1, &instructions, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        const bool engineLive = audioRunning.load(std::memory_order_acquire) &&
+                                !audioOutputFailed();
+        const RECT livePill {width - 150, 20, width - 20, 48};
+        drawRoundedPanel(dc, livePill, engineLive ? uiRaisedBrush : uiCardBrush);
+        const COLORREF liveColor = engineLive
+            ? RGB(75, 211, 153) : RGB(226, 165, 96);
+        HBRUSH liveDot = CreateSolidBrush(liveColor);
+        HGDIOBJ oldBrush = SelectObject(dc, liveDot);
+        HGDIOBJ oldPen = SelectObject(dc, liveDot);
+        Ellipse(dc, livePill.left + 12, livePill.top + 10,
+                livePill.left + 20, livePill.top + 18);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(liveDot);
+        drawText(dc, engineLive ? L"OUTPUT LIVE" : L"OUTPUT CHECK",
+                 RECT{livePill.left + 27, livePill.top + 3, livePill.right - 6, livePill.bottom - 3},
+                 RGB(218, 231, 240), uiSmallFont);
 
+        // Compact three-view navigation.
+        const struct Tab { UiPage page; int left; int right; const wchar_t* label; } tabs[] = {
+            {UiPage::Play, 20, 124, L"PLAY"},
+            {UiPage::Audio, 132, 238, L"AUDIO"},
+            {UiPage::Diagnostics, 246, 380, L"DIAGNOSTICS"}
+        };
+        for (const auto& tab : tabs) {
+            const RECT tabRect {tab.left, 72, tab.right, 108};
+            const bool selected = currentPage == tab.page;
+            drawRoundedPanel(dc, tabRect, selected ? uiRaisedBrush : uiCardBrush);
+            if (selected) {
+                HPEN old = static_cast<HPEN>(SelectObject(dc, uiAccentPen));
+                MoveToEx(dc, tabRect.left + 18, tabRect.bottom - 3, nullptr);
+                LineTo(dc, tabRect.right - 18, tabRect.bottom - 3);
+                SelectObject(dc, old);
+            }
+            drawText(dc, tab.label, RECT{tabRect.left + 4, tabRect.top + 2,
+                tabRect.right - 4, tabRect.bottom - 3},
+                selected ? RGB(101, 228, 205) : RGB(147, 164, 185),
+                uiSmallFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        const RECT keyboard = keyboardArea(client);
+        const int contentBottom = keyboard.top - 18;
+        if (currentPage == UiPage::Play) {
+            const int margin = 20;
+            const int gap = 16;
+            const int leftWidth = std::max(360, (width - 2 * margin - gap) * 63 / 100);
+            const RECT tonePanel {margin, 126, margin + leftWidth, contentBottom};
+            const RECT performancePanel {tonePanel.right + gap, 126, width - margin, contentBottom};
+            drawRoundedPanel(dc, tonePanel, uiCardBrush);
+            drawRoundedPanel(dc, performancePanel, uiCardBrush);
+
+            drawText(dc, L"01  /  TONE",
+                RECT{tonePanel.left + 18, 140, tonePanel.right - 18, 158},
+                RGB(92, 212, 193), uiSmallFont);
+            drawText(dc, L"Shape your piano",
+                RECT{tonePanel.left + 18, 158, tonePanel.right - 18, 184},
+                RGB(238, 245, 252), uiFont);
+            drawText(dc, L"Five responsive controls · updates without restarting audio",
+                RECT{tonePanel.left + 18, 184, tonePanel.right - 18, 202},
+                RGB(126, 145, 167), uiSmallFont);
+
+            drawText(dc, L"02  /  PERFORMANCE",
+                RECT{performancePanel.left + 18, 140, performancePanel.right - 18, 158},
+                RGB(92, 212, 193), uiSmallFont);
+            drawText(dc, L"Play & pedal",
+                RECT{performancePanel.left + 18, 158, performancePanel.right - 18, 184},
+                RGB(238, 245, 252), uiFont);
+            drawText(dc, L"MIDI INPUT",
+                RECT{performancePanel.left + 18, 171, performancePanel.right - 18, 187},
+                RGB(139, 158, 181), uiSmallFont);
+            drawText(dc, L"SUSTAIN",
+                RECT{performancePanel.left + 18, 250, performancePanel.right - 74, 267},
+                RGB(139, 158, 181), uiSmallFont);
+            drawText(dc, L"QWERTY: Z-M / Q-P     SPACE: sustain",
+                RECT{performancePanel.left + 18, 333, performancePanel.right - 12, 350},
+                RGB(121, 143, 168), uiSmallFont);
+        } else if (currentPage == UiPage::Audio) {
+            const RECT panel {20, 126, width - 20, contentBottom};
+            drawRoundedPanel(dc, panel, uiCardBrush);
+            drawText(dc, L"03  /  OUTPUT ROUTING",
+                RECT{panel.left + 18, panel.top + 15, panel.right - 18, panel.top + 34},
+                RGB(92, 212, 193), uiSmallFont);
+            drawText(dc, L"Audio device",
+                RECT{panel.left + 18, panel.top + 34, panel.right - 18, panel.top + 65},
+                RGB(238, 245, 252), uiTitleFont);
+            drawText(dc, L"Choose the Windows output path and apply it safely.",
+                RECT{panel.left + 18, panel.top + 68, panel.right - 18, panel.top + 90},
+                RGB(126, 145, 167), uiSmallFont);
+            drawText(dc, L"BUFFER / CHUNK",
+                RECT{panel.left + 18, panel.top + 140, panel.right - 18, panel.top + 158},
+                RGB(139, 158, 181), uiSmallFont);
+            drawText(dc, L"48 kHz  ·  Stereo  ·  128 / 256 / 512 / 1024 frames",
+                RECT{panel.left + 18, panel.top + 200, panel.right - 18, panel.top + 220},
+                RGB(126, 145, 167), uiSmallFont);
+            drawText(dc, L"Shared mode uses the Windows engine period; CHUNK is the renderer size.",
+                RECT{panel.left + 18, panel.top + 222, panel.right - 18, panel.top + 244},
+                RGB(126, 145, 167), uiSmallFont);
+        } else {
+            const RECT panel {20, 126, width - 20, contentBottom};
+            drawRoundedPanel(dc, panel, uiCardBrush);
+            drawText(dc, L"04  /  AUTOMATED VERIFICATION",
+                RECT{panel.left + 18, panel.top + 15, panel.right - 18, panel.top + 34},
+                RGB(92, 212, 193), uiSmallFont);
+            drawText(dc, L"Capture a complete performance report",
+                RECT{panel.left + 18, panel.top + 34, panel.right - 18, panel.top + 68},
+                RGB(238, 245, 252), uiTitleFont);
+            drawText(dc, L"12-second low, middle and high notes · chords · 64-voice stress · release tails",
+                RECT{panel.left + 18, panel.top + 76, panel.right - 18, panel.top + 98},
+                RGB(159, 177, 198), uiFont);
+            drawText(dc, L"Creates pre-output WAV, endpoint loopback WAV when available, and CSV diagnostics.",
+                RECT{panel.left + 18, panel.top + 100, panel.right - 18, panel.top + 122},
+                RGB(126, 145, 167), uiSmallFont);
+            drawText(dc, L"Close other audio apps for a cleaner endpoint loopback recording.",
+                RECT{panel.left + 18, panel.top + 160, panel.right - 18, panel.top + 180},
+                RGB(126, 145, 167), uiSmallFont);
+        }
+
+        drawText(dc, L"VIRTUAL KEYBOARD  /  A0 — C8",
+            RECT{20, keyboard.top - 22, width - 20, keyboard.top - 5},
+            RGB(132, 154, 180), uiSmallFont);
         drawPianoKeyboard(dc, client);
+
+        if (bitmap != nullptr && oldBitmap != nullptr) {
+            BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, oldBitmap);
+            DeleteObject(bitmap);
+        } else {
+            BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+        }
+        DeleteDC(dc);
         EndPaint(hwnd, &ps);
     }
 
@@ -3204,8 +3409,15 @@ private:
     HWND midiStatusLabel = nullptr;
     HWND diagnosticButton = nullptr;
     HFONT uiFont = nullptr;
+    HFONT uiTitleFont = nullptr;
+    HFONT uiSmallFont = nullptr;
     HBRUSH uiBackgroundBrush = nullptr;
     HBRUSH uiControlBrush = nullptr;
+    HBRUSH uiCardBrush = nullptr;
+    HBRUSH uiRaisedBrush = nullptr;
+    HPEN uiBorderPen = nullptr;
+    HPEN uiAccentPen = nullptr;
+    UiPage currentPage = UiPage::Play;
     HWND sustainTrack = nullptr;
     HWND sustainLabel = nullptr;
     HWND sustainValueLabel = nullptr;
