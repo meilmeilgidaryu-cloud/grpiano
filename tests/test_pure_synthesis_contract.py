@@ -271,6 +271,11 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("wasapiActualBufferFrames.store(output.bufferFrames()", source)
         self.assertIn('metric("wasapi_actual_device_buffer_frames"', source)
         self.assertIn('metric("wasapi_output_bits_per_sample"', source)
+        self.assertIn("if (diagnosticsWritten || !audioInitializationAttempted)", source)
+        self.assertIn("audioInitializationAttempted = true", source)
+        self.assertIn('metric("audio_initialization_attempted"', source)
+        self.assertIn('metric("audio_stream_started"', source)
+        self.assertIn("stopAudio();\\n            setStatus(L\"Could not create Windows audio worker event\")", source)
         self.assertIn("WAVE_FORMAT_PCM", backend)
 
     def test_generator_exports_only_measurement_parameter_data(self):
