@@ -15,7 +15,7 @@ CLAP is not part of this project.
 
 ## Standalone Windows app
 
-The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. Audio is sent to the Windows default output device using waveOut at 48 kHz stereo. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank.
+The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. Its audio row exposes WinMM, WASAPI Shared, and WASAPI Exclusive output paths. The WASAPI implementation uses an event-driven endpoint render client and converts the engine's PCM16 output to a format accepted by the selected 48 kHz stereo endpoint. ASIO is not enabled: the UI explicitly reports that a separately licensed Steinberg SDK integration is required rather than falling back silently. WASAPI endpoint format and stream errors are recorded in `AudioDiagnostics.csv`; hardware validation on multiple physical endpoints remains a release gate. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank.
 
 Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required. Choose the Windows default audio device before launching.
 
