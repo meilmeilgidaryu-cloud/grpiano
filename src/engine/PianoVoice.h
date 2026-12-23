@@ -16,6 +16,7 @@ namespace fmvst {
 class PianoVoice {
 public:
     static constexpr int kOsc = PianoModel::partials() * 2;
+    static constexpr int kOscAligned = (kOsc + 7) & ~7;
     static constexpr int kBody = PianoModel::bodyModes();
 
     bool active = false, held = false, sustained = false, dying = false;
@@ -64,6 +65,8 @@ public:
         count = 0;
         activePartialMask.fill(0);
         activePartialCount = 0;
+        partialFirstOscillator.fill(-1);
+        partialOscillatorCount.fill(0);
         blocks = 0;
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
@@ -258,7 +261,10 @@ public:
         // ---- Envelope precomputation (segment is nearly constant inside a chunk) ----
         // The k < n loop below writes every element consumed by this render
         // call. Do not clear these stack buffers before filling them.
-        float partialEnvelope[kChunk][PianoModel::partials()];
+        // Expand each active partial envelope directly into contiguous
+        // oscillator-lane order. The AVX2 kernel can use a single vector load
+        // instead of an eight-lane gather for every sample.
+        alignas(32) float oscillatorEnvelope[kChunk][kOscAligned];
         float noiseEnvelope[PianoModel::noiseBands()][kChunk];
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
         float noteEnvelope[kChunk];
@@ -305,8 +311,12 @@ public:
                     const int h = activePartialIndex[active];
                     const float partial = interpolateCurve(
                         measured.partial[h].amplitude, partialSegment, partialFraction);
-                    partialEnvelope[k][h] = commonEnvelope * partial * masterGain
-                                          * partialDamper[h] * killGain;
+                    const float envelope = commonEnvelope * partial * masterGain
+                                         * partialDamper[h] * killGain;
+                    const int firstLane = partialFirstOscillator[static_cast<size_t>(h)];
+                    const int laneCount = partialOscillatorCount[static_cast<size_t>(h)];
+                    for (int lane = 0; lane < laneCount; ++lane)
+                        oscillatorEnvelope[k][firstLane + lane] = envelope;
                     partialDamper[h] *= partialDamperStep[h];
                 }
             } else {
@@ -315,9 +325,16 @@ public:
                     const int h = activePartialIndex[active];
                     const float partial = interpolateCurve(
                         measured.partial[h].amplitude, partialSegment, partialFraction);
-                    partialEnvelope[k][h] = commonEnvelope * partial * masterGain * killGain;
+                    const float envelope = commonEnvelope * partial * masterGain * killGain;
+                    const int firstLane = partialFirstOscillator[static_cast<size_t>(h)];
+                    const int laneCount = partialOscillatorCount[static_cast<size_t>(h)];
+                    for (int lane = 0; lane < laneCount; ++lane)
+                        oscillatorEnvelope[k][firstLane + lane] = envelope;
                 }
             }
+            for (int lane = count; lane < used; ++lane)
+                oscillatorEnvelope[k][lane] = 0.f;
+
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
@@ -340,9 +357,9 @@ public:
         // groups accumulate into it, avoiding a per-voice 2 KiB scratch clear.
         alignas(32) float accum[2][kChunk][8];
         if (used > 0) {
-            renderOscillatorGroup<true>(0, n, partialEnvelope, accum);
+            renderOscillatorGroup<true>(0, n, oscillatorEnvelope, accum);
             for (int i = 8; i < used; i += 8)
-                renderOscillatorGroup<false>(i, n, partialEnvelope, accum);
+                renderOscillatorGroup<false>(i, n, oscillatorEnvelope, accum);
         }
 
         // ---- Body modes + noise + stereo width (per sample) ----
@@ -444,10 +461,10 @@ private:
         uint32_t rng = 1;
     };
 
-    template <bool InitializeAccum, bool FullGroup>
+    template <bool InitializeAccum>
     inline void renderOscillatorGroupImpl(
         int i, int n,
-        const float (&partialEnvelope)[kChunk][PianoModel::partials()],
+        const float (&oscillatorEnvelope)[kChunk][kOscAligned],
         float (&accum)[2][kChunk][8]) {
         F8 x = F8::load(&re[i]);
         F8 y = F8::load(&im[i]);
@@ -457,18 +474,10 @@ private:
         const F8 grv = F8::load(&gr[i]);
         const F8 bg  = F8::load(&baseGain[i]);
 
-        // Oscillator-to-partial mapping is stable for the entire audio chunk.
-        int pidx[8];
-        for (int lane = 0; lane < 8; ++lane)
-            pidx[lane] = partialIndex[i + lane];
-
         for (int k = 0; k < n; ++k) {
-            // The eight lanes are independent gathers from one sample-major
-            // envelope row. Preserve the same float multiply and subsequent
-            // accumulation order while eliminating the scalar lane staging.
-            const F8 env = FullGroup
-                ? F8::gather(&partialEnvelope[k][0], pidx)
-                : F8::gatherMasked(&partialEnvelope[k][0], pidx);
+            // Eight contiguous, pre-expanded lanes replace AVX2 gathers.
+            // Each float is copied bit-for-bit from its source partial curve.
+            const F8 env = F8::load(&oscillatorEnvelope[k][i]);
             const F8 gain = env * bg;
 
             // Resonator step with FMA: nx = x*c - y*s; y = x*s + y*c.
@@ -492,12 +501,9 @@ private:
     template <bool InitializeAccum>
     inline void renderOscillatorGroup(
         int i, int n,
-        const float (&partialEnvelope)[kChunk][PianoModel::partials()],
+        const float (&oscillatorEnvelope)[kChunk][kOscAligned],
         float (&accum)[2][kChunk][8]) {
-        if (i + 8 <= count)
-            renderOscillatorGroupImpl<InitializeAccum, true>(i, n, partialEnvelope, accum);
-        else
-            renderOscillatorGroupImpl<InitializeAccum, false>(i, n, partialEnvelope, accum);
+        renderOscillatorGroupImpl<InitializeAccum>(i, n, oscillatorEnvelope, accum);
     }
 
     PianoModel::Interp measured {};
@@ -517,6 +523,8 @@ private:
     float stereoWidthCorrection = 1.f;
     alignas(32) std::array<int, kOsc> partialIndex {};
     alignas(32) std::array<int, PianoModel::partials()> activePartialIndex {};
+    std::array<int, PianoModel::partials()> partialFirstOscillator {};
+    std::array<uint8_t, PianoModel::partials()> partialOscillatorCount {};
     std::array<uint8_t, PianoModel::partials()> activePartialMask {};
     int activePartialCount = 0;
     // Body modes padded to multiple of 8 for SIMD (kBody==24)
@@ -579,6 +587,9 @@ private:
                 activePartialMask[partial] = 1;
                 activePartialIndex[activePartialCount++] = harmonic;
             }
+            if (partialOscillatorCount[partial] == 0)
+                partialFirstOscillator[partial] = i;
+            ++partialOscillatorCount[partial];
         }
         splitRatio[i] = std::exp2(double(split) / 1200.0);
         panScale[i] = std::clamp(panMultiplier, -1.f, 1.f);
@@ -904,6 +915,8 @@ private:
         count = write;
         activePartialMask.fill(0);
         activePartialCount = 0;
+        partialFirstOscillator.fill(-1);
+        partialOscillatorCount.fill(0);
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
             if (harmonic >= 0 && harmonic < PianoModel::partials()) {
@@ -912,6 +925,9 @@ private:
                     activePartialMask[partial] = 1;
                     activePartialIndex[activePartialCount++] = harmonic;
                 }
+                if (partialOscillatorCount[partial] == 0)
+                    partialFirstOscillator[partial] = i;
+                ++partialOscillatorCount[partial];
             }
         }
         for (int i = count; i < used; ++i)

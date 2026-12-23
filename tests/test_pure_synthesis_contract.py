@@ -376,6 +376,16 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertNotIn("HBRUSH liveDot = CreateSolidBrush", source)
         self.assertIn("if (!useBuffer) {\n            if (dc != nullptr)\n                DeleteDC(dc);", source)
 
+    def test_voice_preexpands_partial_envelopes_for_contiguous_simd_loads(self):
+        source = (ROOT / "src/engine/PianoVoice.h").read_text(encoding="utf-8")
+        self.assertIn("static constexpr int kOscAligned = (kOsc + 7) & ~7;", source)
+        self.assertIn("alignas(32) float oscillatorEnvelope[kChunk][kOscAligned];", source)
+        self.assertIn("partialFirstOscillator", source)
+        self.assertIn("partialOscillatorCount", source)
+        self.assertIn("F8::load(&oscillatorEnvelope[k][i])", source)
+        self.assertNotIn("F8::gather(&partialEnvelope", source)
+        self.assertNotIn("F8::gatherMasked(&partialEnvelope", source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
