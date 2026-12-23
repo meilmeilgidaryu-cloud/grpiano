@@ -232,6 +232,10 @@ public:
         softPedal.fill(0.0f);
     }
 
+    void setParallelVoiceRenderingEnabled(bool enabled) noexcept {
+        parallelVoiceRenderingEnabled = enabled;
+    }
+
     void renderPcm16(short* output, int frameCount) {
         if (output == nullptr || frameCount <= 0)
             return;
@@ -330,7 +334,7 @@ private:
                 activeIndices[static_cast<size_t>(activeCount++)] = index;
         }
 
-        if (activeCount >= 8 && voiceWorkers.hasBackgroundWorkers()) {
+        if (parallelVoiceRenderingEnabled && activeCount >= 8 && voiceWorkers.hasBackgroundWorkers()) {
             VoiceRenderJobContext job;
             job.voices = voices.data();
             job.scratch = voiceMixScratch.data();
@@ -456,6 +460,7 @@ private:
 
     CommandQueue& commandQueue;
     VoiceThreadPool voiceWorkers;
+    bool parallelVoiceRenderingEnabled = true;
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<VoiceMixScratch, kVoiceCount> voiceMixScratch {};
     std::array<float, 16> sustain {};
@@ -3518,6 +3523,52 @@ public:
                 } else if (renderedPcm != referencePcm) {
                     return false;
                 }
+            }
+        }
+
+        // Compare the parallel renderer with its serial reference for dense chords.
+        for (const int voiceCount : {16, 64, 128}) {
+            CommandQueue serialQueue;
+            CommandQueue parallelQueue;
+            PianoRenderer serialRenderer(serialQueue);
+            PianoRenderer parallelRenderer(parallelQueue);
+            serialRenderer.prepare(48000.0);
+            parallelRenderer.prepare(48000.0);
+            serialRenderer.setParallelVoiceRenderingEnabled(false);
+            parallelRenderer.setParallelVoiceRenderingEnabled(true);
+
+            std::array<int, 128> notes {};
+            std::array<int, 128> channels {};
+            for (int voice = 0; voice < voiceCount; ++voice) {
+                const int note = 21 + ((voice * 17) % 88);
+                const int channel = voice % 16;
+                const int velocity = 88 + (voice % 32);
+                notes[static_cast<size_t>(voice)] = note;
+                channels[static_cast<size_t>(voice)] = channel;
+                serialQueue.push({kNoteOn, channel, note, velocity, 0.0f});
+                parallelQueue.push({kNoteOn, channel, note, velocity, 0.0f});
+            }
+
+            std::array<short, kAudioFrames * 2> serialPcm {};
+            std::array<short, kAudioFrames * 2> parallelPcm {};
+            for (int block = 0; block < 3; ++block) {
+                serialRenderer.renderPcm16(serialPcm.data(), kAudioFrames);
+                parallelRenderer.renderPcm16(parallelPcm.data(), kAudioFrames);
+                if (serialPcm != parallelPcm)
+                    return false;
+            }
+
+            for (int voice = 0; voice < voiceCount; ++voice) {
+                const int note = notes[static_cast<size_t>(voice)];
+                const int channel = channels[static_cast<size_t>(voice)];
+                serialQueue.push({kNoteOff, channel, note, 0, 0.0f});
+                parallelQueue.push({kNoteOff, channel, note, 0, 0.0f});
+            }
+            for (int block = 0; block < 3; ++block) {
+                serialRenderer.renderPcm16(serialPcm.data(), kAudioFrames);
+                parallelRenderer.renderPcm16(parallelPcm.data(), kAudioFrames);
+                if (serialPcm != parallelPcm)
+                    return false;
             }
         }
         return true;

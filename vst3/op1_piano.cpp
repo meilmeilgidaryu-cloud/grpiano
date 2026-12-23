@@ -57,7 +57,7 @@ struct alignas(64) VoiceMixScratch {
 class FmvstPiano final : public SingleComponentEffect, public IMidiMapping {
 public:
     FmvstPiano() = default;
-    ~FmvstPiano() override { voiceWorkers.shutdown(); }
+    ~FmvstPiano() { voiceWorkers.shutdown(); }
 
     static FUnknown* createInstance(void*) {
         return static_cast<IAudioProcessor*>(new FmvstPiano());
@@ -540,7 +540,7 @@ private:
         renderVoices(left, right, samples);
 
         // Aggregate damper lift once while traversing voices. The old callback
-        // rescanned all 64 voices for each of the 88 strings (5,632 comparisons
+        // rescanned all 128 voices for each of the 88 strings (5,632 comparisons
         // per 32-sample chunk) even though each voice contributes to one note.
         float globalPedalLift = 0.f;
         for (float pedal : sustain)
