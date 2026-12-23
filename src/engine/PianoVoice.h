@@ -297,15 +297,24 @@ public:
 
             // Only partials with live oscillator lanes are consumed below.
             // The index list is rebuilt at note-on and after oscillator compaction.
-            for (int active = 0; active < activePartialCount; ++active) {
-                const int h = activePartialIndex[active];
-                const float partial = interpolateCurve(
-                    measured.partial[h].amplitude, partialSegment, partialFraction);
-                const float partialRelease = damping ? partialDamper[h] : 1.f;
-                partialEnvelope[k][h] = commonEnvelope * partial * masterGain
-                                      * partialRelease * killGain;
-                if (damping)
+            if (damping) {
+                // Released notes advance recursive damper state per active partial.
+                for (int active = 0; active < activePartialCount; ++active) {
+                    const int h = activePartialIndex[active];
+                    const float partial = interpolateCurve(
+                        measured.partial[h].amplitude, partialSegment, partialFraction);
+                    partialEnvelope[k][h] = commonEnvelope * partial * masterGain
+                                          * partialDamper[h] * killGain;
                     partialDamper[h] *= partialDamperStep[h];
+                }
+            } else {
+                // The common held-note path needs no damper loads or per-partial branches.
+                for (int active = 0; active < activePartialCount; ++active) {
+                    const int h = activePartialIndex[active];
+                    const float partial = interpolateCurve(
+                        measured.partial[h].amplitude, partialSegment, partialFraction);
+                    partialEnvelope[k][h] = commonEnvelope * partial * masterGain * killGain;
+                }
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
