@@ -86,16 +86,6 @@ public:
             stepCr[i] = stepCi[i] = stepDrive[i] = 0.f;
         }
 
-        // These two vectors are identical for every resonator group in this
-        // block. Prepare each scalar broadcast once instead of repeating the
-        // same AVX2 broadcasts for all eleven 8-string groups.
-        alignas(32) F8 samplePosition[kChunk];
-        alignas(32) F8 sampleInput[kChunk];
-        for (int k = 0; k < n; ++k) {
-            samplePosition[k] = F8::set(float(k + 1));
-            sampleInput[k] = F8::set(input[k]);
-        }
-
         // Two accumulation banks to reduce write contention
         alignas(32) float acc[2][kChunk][8] = {};
 
@@ -111,13 +101,12 @@ public:
             auto& out = acc[(i >> 3) & 1];
 
             for (int k = 0; k < n; ++k) {
-                const F8 pos = samplePosition[k];
-                const F8 inputVector = sampleInput[k];
+                const F8 pos = F8::set(float(k + 1));
                 const F8 c = c0 + dc * pos;
                 const F8 s = s0 + ds * pos;
                 const F8 d = d0 + dd * pos;
                 // Resonator: nx = x*c - y*s + input*d ; y = x*s + y*c
-                const F8 nx = F8::fms(x, c, y * s) + inputVector * d;
+                const F8 nx = F8::fms(x, c, y * s) + F8::set(input[k]) * d;
                 y = F8::fma(x, s, y * c);
                 x = nx;
                 (F8::load(out[k]) + y).store(out[k]);
