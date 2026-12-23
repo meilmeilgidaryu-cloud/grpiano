@@ -559,10 +559,12 @@ private:
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
             BS_AUTOCHECKBOX | WS_TABSTOP, 955, 466, 130, 28, 2202);
         diagnosticButton = makeChild(0, L"BUTTON", L"Run Automatic Diagnosis",
-            BS_PUSHBUTTON | WS_TABSTOP, 24, 74, 235, 34,
+            BS_PUSHBUTTON | WS_TABSTOP, 24, 198, 255, 36,
             kAutomaticDiagnosticButtonId);
         makeChild(0, L"STATIC", L"12-second low / mid / high, chord and release-tail capture",
-            SS_LEFT, 24, 112, 560, 24, 2207);
+            SS_LEFT, 24, 242, 560, 24, 2207);
+        makeChild(0, L"STATIC", L"Close other audio apps for a clean endpoint loopback recording.",
+            SS_LEFT, 24, 269, 560, 24, 2208);
 
         SetFocus(hwnd);
     }

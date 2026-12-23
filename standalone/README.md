@@ -19,6 +19,24 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 
 Audio output uses the Windows waveOut device at 48 kHz stereo. The standalone uses a dedicated render worker and requests MMCSS "Pro Audio" scheduling where Windows allows it. Select the desired output device as the Windows default before launching the app.
 
-When the app closes, it writes `AudioDiagnostics.csv` beside the executable (falling back to the Windows temporary directory if the app folder is not writable). The report separates WinMM callback execution time, 512-frame render-worker time, minimum queued-buffer depth, callback-to-refill latency and MMCSS status. Refill latency above one buffer period is a scheduling warning estimate, not a hardware-underrun count.
+## Automatic diagnosis
+
+1. Set the Windows default output device before launching the standalone.
+2. Close other applications that may play sound. WASAPI endpoint loopback records the shared Windows audio-engine mix, not only this piano.
+3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then records the decay tail.
+4. Close the app after the test. This writes `AudioDiagnostics.csv` with live WinMM callback, render-worker, queue/refill and MMCSS measurements.
+
+The following files are written beside `Fmvst Piano.exe`:
+
+- `AudioRenderCapture_PreOutput.wav` — exact stereo PCM16 samples after piano rendering and conversion, immediately before submission to WinMM `waveOutWrite`.
+- `AudioEndpointLoopback.wav` — the default Windows multimedia render endpoint's shared-mode WASAPI audio-engine mix, captured separately in the endpoint's native mix format. It is **not** an analog recording from the physical DAC or speaker output.
+- `AudioAutoTest.csv` — sample rate, frame counts, endpoint format, capture status and the diagnostic note/chord timeline.
+- `AudioDiagnostics.csv` — created when the app closes; includes callback and worker timing, refill latency, queue drops/contention, MMCSS and Windows audio error metrics.
+
+If WASAPI loopback is unavailable, the app still saves the pre-output WAV and CSV and reports the loopback HRESULT. The loopback file begins shortly before the automated sequence to include its full playback and some decay tail. A hardware line-out comparison requires a separate physical capture input.
+
+The report's refill-latency-over-period value is a scheduling warning estimate, not a direct hardware-underrun counter.
+
+## Build targets
 
 The standalone currently supports Windows x64. It shares the measured piano voice engine and DSP with the VST3 build.
