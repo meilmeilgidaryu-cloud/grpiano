@@ -40,8 +40,9 @@ jobs:
         with:
           # Compare this commit to its direct predecessor so each A/B run
           # isolates the change introduced by the current push.
-          # Temporary paired measurement for the Delay ring-wrap optimization.
-          ref: 13007cad2803404d67ddf078894db7f5a4050890
+          # Compare this commit to its direct predecessor so each A/B run
+          # isolates the change introduced by the current push.
+          ref: ${{ github.event.before || github.sha }}
           path: baseline-src
 
       - uses: actions/setup-python@v5
