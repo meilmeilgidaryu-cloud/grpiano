@@ -3562,8 +3562,16 @@ public:
             CommandQueue parallelQueue;
             auto serialRenderer = std::make_unique<PianoRenderer>(serialQueue);
             auto parallelRenderer = std::make_unique<PianoRenderer>(parallelQueue);
+            std::fprintf(stderr, "[self-test] before serial prepare\n");
+            std::fflush(stderr);
             serialRenderer->prepare(48000.0, false);
+            std::fprintf(stderr, "[self-test] after serial prepare\n");
+            std::fflush(stderr);
+            std::fprintf(stderr, "[self-test] before parallel prepare\n");
+            std::fflush(stderr);
             parallelRenderer->prepare(48000.0, true);
+            std::fprintf(stderr, "[self-test] after parallel prepare\n");
+            std::fflush(stderr);
             std::fprintf(stderr, "[self-test] workers serial=%u parallel=%u\n",
                          serialRenderer->voiceWorkerCount(), parallelRenderer->voiceWorkerCount());
             std::fflush(stderr);
