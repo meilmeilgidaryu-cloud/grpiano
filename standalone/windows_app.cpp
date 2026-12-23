@@ -778,7 +778,9 @@ private:
     }
 
     void setAudioFailureStatus() {
-        if (audioBackend == kAudioBackendWinMM) {
+        if (audioBackend == kAudioBackendAsio) {
+            setStatus(L"Standalone ASIO is not enabled in this build; select another output driver");
+        } else if (audioBackend == kAudioBackendWinMM) {
             wchar_t text[192] {};
             swprintf_s(text, L"WinMM output stopped (MMRESULT %u). Choose another device or driver.",
                        static_cast<unsigned>(audioError.load(std::memory_order_acquire)));
@@ -1357,6 +1359,8 @@ private:
     bool audioOutputFailed() const {
         if (audioBackend == kAudioBackendWinMM)
             return audioError.load(std::memory_order_acquire) != MMSYSERR_NOERROR;
+        if (audioBackend == kAudioBackendAsio)
+            return true;
         const HRESULT result = static_cast<HRESULT>(
             wasapiError.load(std::memory_order_acquire));
         return result != S_OK && result != E_PENDING;
@@ -1367,6 +1371,14 @@ private:
         wasapiActualBufferFrames.store(0, std::memory_order_relaxed);
         wasapiFormatBits.store(0, std::memory_order_relaxed);
         wasapiFormatFloat.store(false, std::memory_order_relaxed);
+        if (audioBackend == kAudioBackendAsio) {
+            // Never let an unsupported persisted ASIO setting fall through to
+            // WinMM. Standalone ASIO requires the separately licensed SDK.
+            wasapiError.store(E_NOTIMPL, std::memory_order_release);
+            audioRunning.store(false, std::memory_order_release);
+            setStatus(L"Standalone ASIO is not enabled; select WinMM or WASAPI Shared/Exclusive");
+            return;
+        }
         if (audioBackend == kAudioBackendWasapiShared ||
             audioBackend == kAudioBackendWasapiExclusive) {
             startWasapiAudio();
