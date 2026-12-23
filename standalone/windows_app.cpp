@@ -1568,8 +1568,11 @@ private:
             }
         }
         output.stop();
-        if (FAILED(result))
+        if (FAILED(result)) {
             wasapiError.store(result, std::memory_order_release);
+            audioRunning.store(false, std::memory_order_release);
+            audioPrimed.store(false, std::memory_order_release);
+        }
         if (!initSignaled && wasapiInitEvent != nullptr)
             SetEvent(wasapiInitEvent);
         if (SUCCEEDED(comResult))
@@ -1980,15 +1983,24 @@ private:
         csv << "frames_per_waveout_buffer," << audioFramesPerBuffer << ",frames,\n";
         csv << "buffer_period_ms," << std::fixed << std::setprecision(6)
             << 1000.0 * double(audioFramesPerBuffer) / kAudioRate << ",ms,\n";
-        csv << "audio_device_id," << (audioDeviceId == WAVE_MAPPER
-            ? -1 : static_cast<long>(audioDeviceId)) << ",WinMM index (-1=default),\n";
+        csv << "audio_backend," << (audioBackend == kAudioBackendWinMM ? "WinMM"
+            : audioBackend == kAudioBackendWasapiShared ? "WASAPI Shared"
+            : audioBackend == kAudioBackendWasapiExclusive ? "WASAPI Exclusive"
+            : "ASIO unavailable") << ",text,active standalone output backend\n";
+        csv << "audio_device_name," << std::string(audioDeviceName.begin(), audioDeviceName.end())
+            << ",text,selected endpoint friendly name\n";
+        csv << "audio_device_id," << (audioBackend == kAudioBackendWinMM
+            ? (audioDeviceId == WAVE_MAPPER ? -1 : static_cast<long>(audioDeviceId)) : -2)
+            << ",WinMM index; -1=default; -2=not WinMM,\n";
+        csv << "wasapi_error_hresult," << static_cast<long>(
+            wasapiError.load(std::memory_order_acquire)) << ",HRESULT,zero indicates success\n";
         csv << "captured_frames," << frames << ",frames,\n";
         csv << "captured_duration_seconds," << std::fixed << std::setprecision(6)
             << double(frames) / kAudioRate << ",seconds,\n";
         csv << "channels,2,count,stereo\n";
         csv << "format,PCM16,encoding,\n";
-        csv << "pre_output_capture_point,pre_waveOutWrite,stage,"
-               "PCM after renderer conversion before Windows audio output submission\n";
+        csv << "pre_output_capture_point,pre_audio_backend_submit,stage,"
+               "PCM after renderer conversion before selected Windows output backend submission\n";
         csv << "pre_output_wav_file,AudioRenderCapture_PreOutput.wav,file,\n";
         const auto& endpointFormatBytes = wasapiLoopback.waveFormatBytes();
         WAVEFORMATEX endpointFormat {};
@@ -2414,11 +2426,25 @@ private:
 
         const double bufferPeriodMs =
             1000.0 * double(audioFramesPerBuffer) / double(kAudioRate);
+        const char* backendName = audioBackend == kAudioBackendWinMM
+            ? "WinMM" : audioBackend == kAudioBackendWasapiShared
+                ? "WASAPI Shared" : audioBackend == kAudioBackendWasapiExclusive
+                    ? "WASAPI Exclusive" : "ASIO unavailable";
+        csv << "audio_backend," << backendName << ",text,active standalone output backend\n";
+        csv << "audio_device_name," << std::string(audioDeviceName.begin(), audioDeviceName.end())
+            << ",text,selected endpoint friendly name\n";
+        csv << "wasapi_endpoint_id," << std::string(audioEndpointId.begin(), audioEndpointId.end())
+            << ",text,blank means Windows default endpoint\n";
+        metric("wasapi_error_hresult",
+               static_cast<double>(wasapiError.load(std::memory_order_relaxed)), "HRESULT");
+        metric("wasapi_exclusive_mode",
+               audioBackend == kAudioBackendWasapiExclusive ? 1.0 : 0.0, "bool");
         metric("sample_rate_hz", kAudioRate, "Hz");
         metric("frames_per_buffer", audioFramesPerBuffer, "frames");
         metric("buffer_period_ms", bufferPeriodMs, "ms");
-        metric("audio_device_id", audioDeviceId == WAVE_MAPPER
-            ? -1.0 : static_cast<double>(audioDeviceId), "WinMM index (-1=default)");
+        metric("audio_device_id", audioBackend == kAudioBackendWinMM
+            ? (audioDeviceId == WAVE_MAPPER ? -1.0 : static_cast<double>(audioDeviceId))
+            : -2.0, "WinMM index; -1=default; -2=not WinMM");
         metric("winmm_wom_done_callback_count",
                double(callbackCount.load(std::memory_order_relaxed)), "count");
         metric("winmm_callback_timing_samples", double(callback.count), "count");
