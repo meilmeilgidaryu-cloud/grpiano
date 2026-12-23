@@ -1431,11 +1431,13 @@ private:
             return;
         }
         resetAudioDiagnostics();
+        audioInitializationAttempted = true;
         audioError.store(MMSYSERR_NOERROR, std::memory_order_release);
         audioWakeEvent.store(CreateEventW(nullptr, FALSE, FALSE, nullptr),
                              std::memory_order_release);
         if (audioWakeEvent.load(std::memory_order_acquire) == nullptr) {
             audioError.store(MMSYSERR_NOMEM);
+            stopAudio();
             setStatus(L"Could not create Windows audio worker event");
             return;
         }
@@ -1504,6 +1506,7 @@ private:
 
     void startWasapiAudio() {
         resetAudioDiagnostics();
+        audioInitializationAttempted = true;
         audioError.store(MMSYSERR_NOERROR, std::memory_order_release);
         wasapiError.store(E_PENDING, std::memory_order_release);
         audioWakeEvent.store(CreateEventW(nullptr, FALSE, FALSE, nullptr),
@@ -2427,6 +2430,7 @@ private:
         mmcssRegistered.store(false, std::memory_order_relaxed);
         mmcssPriorityApplied.store(false, std::memory_order_relaxed);
         audioSessionStarted = false;
+        audioInitializationAttempted = false;
         diagnosticsWritten = false;
 
         for (auto& sample : callbackDurationTicks)
@@ -2462,7 +2466,7 @@ private:
     }
 
     void writeAudioDiagnostics() {
-        if (diagnosticsWritten || !audioSessionStarted)
+        if (diagnosticsWritten || !audioInitializationAttempted)
             return;
         diagnosticsWritten = true;
 
@@ -2586,6 +2590,10 @@ private:
                wasapiFormatFloat.load(std::memory_order_relaxed) ? 1.0 : 0.0, "bool");
         metric("wasapi_exclusive_mode",
                audioBackend == kAudioBackendWasapiExclusive ? 1.0 : 0.0, "bool");
+        metric("audio_initialization_attempted",
+               audioInitializationAttempted ? 1.0 : 0.0, "bool");
+        metric("audio_stream_started",
+               audioSessionStarted ? 1.0 : 0.0, "bool");
         metric("sample_rate_hz", kAudioRate, "Hz");
         metric("frames_per_buffer", audioFramesPerBuffer, "frames");
         metric("buffer_period_ms", bufferPeriodMs, "ms");
@@ -3254,6 +3262,7 @@ private:
     std::atomic<bool> mmcssRegistered {false};
     std::atomic<bool> mmcssPriorityApplied {false};
     bool audioSessionStarted = false;
+    bool audioInitializationAttempted = false;
     bool diagnosticsWritten = false;
     int mouseHeldNote = -1;
 };
