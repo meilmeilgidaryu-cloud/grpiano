@@ -31,7 +31,7 @@ permissions:
 jobs:
   windows:
     name: Windows build and test
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -210,7 +210,7 @@ jobs:
             BuildNumber = ${{ github.run_number }}
             Commit = (git rev-parse HEAD).Trim()
             TimestampUtc = (Get-Date).ToUniversalTime().ToString('o')
-            Runner = 'windows-latest'
+            Runner = 'windows-2022'
             Architecture = 'x64'
             Configuration = 'Release'
             SIMD = 'AVX2/FMA3 (compile-time target; runtime verification is separate)'
@@ -274,7 +274,7 @@ jobs:
     permissions:
       contents: write
     if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 

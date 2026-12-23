@@ -27,7 +27,7 @@ concurrency:
 jobs:
   compare:
     name: Baseline vs optimized renderer on one Windows runner
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 60
     steps:
       - name: Checkout optimized source
