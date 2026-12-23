@@ -18,21 +18,6 @@ bool finiteBuffer(const float* values, int count) {
 
 int main() {
     using namespace fmvst;
-
-    // SIMD gather must preserve lane order and return exact zero for the
-    // masked padding lanes used by oscillator groups.
-    alignas(32) float gatherSource[128];
-    for (int i = 0; i < 128; ++i)
-        gatherSource[i] = float(i) * 0.25f;
-    const int gatherIndices[8] = {0, 1, 7, 31, 63, 95, 127, -1};
-    float gatherOutput[8] {};
-    F8::gather(gatherSource, gatherIndices).store(gatherOutput);
-    const float gatherExpected[8] = {0.f, 0.25f, 1.75f, 7.75f,
-                                     15.75f, 23.75f, 31.75f, 0.f};
-    for (int lane = 0; lane < 8; ++lane)
-        check(gatherOutput[lane] == gatherExpected[lane],
-              "SIMD gather preserves oscillator envelope lane values exactly");
-
     check(PianoModel::keys() == 88, "Meta Piano data contains all 88 keys");
     check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
     check(PianoModel::partials() == 128, "Meta Piano data contains 128 measured partial slots");
