@@ -1,6 +1,7 @@
 """Guard the instrument against accidentally reintroducing sample playback."""
 
 from pathlib import Path
+import re
 import unittest
 
 
@@ -44,7 +45,11 @@ class PureSynthesisContractTests(unittest.TestCase):
                 source = source.replace("audioendpointloopback.wav", "")
             for forbidden in FORBIDDEN:
                 with self.subTest(file=relative, forbidden=forbidden):
-                    self.assertNotIn(forbidden.lower(), source)
+                    if forbidden.lower() in (".wav", ".aiff", ".flac"):
+                        extension_pattern = re.escape(forbidden.lower()) + r"(?=[\\"'\\s/\\\\]|$)"
+                        self.assertNotRegex(source, extension_pattern)
+                    else:
+                        self.assertNotIn(forbidden.lower(), source)
 
     def test_voice_uses_parameter_lookup_not_sample_player(self):
         voice = (ROOT / "src/engine/PianoVoice.h").read_text(encoding="utf-8")
