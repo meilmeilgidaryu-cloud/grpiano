@@ -1507,7 +1507,7 @@ public:
 
         csv << "voices,sample_rate_hz,frames_per_block,measured_blocks,"
                "buffer_budget_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,"
-               "max_budget_percent,peak_pcm16,checksum\\n";
+               "max_budget_percent,peak_pcm16,checksum\n";
         csv << std::fixed << std::setprecision(6);
 
         for (const int voiceCount : voiceCounts) {
@@ -1571,7 +1571,7 @@ public:
                 << measuredBlocks << ',' << bufferBudgetMs << ',' << meanMs << ','
                 << percentile(0.50) << ',' << percentile(0.95) << ','
                 << percentile(0.99) << ',' << maximumMs << ','
-                << maxBudgetPercent << ',' << peak << ',' << checksum << '\\n';
+                << maxBudgetPercent << ',' << peak << ',' << checksum << '\n';
         }
 
         csv.flush();
