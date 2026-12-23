@@ -12,6 +12,7 @@
 #include "WasapiLoopbackCapture.h"
 #include "WasapiRenderOutput.h"
 #include <functiondiscoverykeys_devpkey.h>
+#include <propsys.h>
 #include <propidl.h>
 
 #include <algorithm>
@@ -1564,7 +1565,15 @@ private:
                     result = AUDCLNT_E_BUFFER_SIZE_ERROR;
                     break;
                 }
-                const UINT32 available = output.bufferFrames() - padding;
+                // In exclusive event-driven mode the packet submitted at each
+                // event must match the entire endpoint buffer. Shared mode may
+                // submit only the unpadded remainder.
+                if (output.exclusive() && padding != 0) {
+                    result = AUDCLNT_E_BUFFER_SIZE_ERROR;
+                    break;
+                }
+                const UINT32 available = output.exclusive()
+                    ? output.bufferFrames() : output.bufferFrames() - padding;
                 if (available == 0)
                     continue;
 
