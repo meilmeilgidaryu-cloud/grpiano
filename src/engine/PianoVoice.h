@@ -252,10 +252,12 @@ public:
         updateOscillatorFrequencies(startSeconds);
 
         // ---- Envelope precomputation (segment is nearly constant inside a chunk) ----
-        float partialEnvelope[kChunk][PianoModel::partials()] {};
-        float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
-        float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
-        float noteEnvelope[kChunk] {};
+        // The k < n loop below writes every element consumed by this render
+        // call. Do not clear these stack buffers before filling them.
+        float partialEnvelope[kChunk][PianoModel::partials()];
+        float noiseEnvelope[PianoModel::noiseBands()][kChunk];
+        float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
+        float noteEnvelope[kChunk];
         std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
         float bodyDamper = bodyDamperState;
 
