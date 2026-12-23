@@ -1317,7 +1317,20 @@ private:
         }
     }
 
+    bool audioOutputFailed() const {
+        if (audioBackend == kAudioBackendWinMM)
+            return audioError.load(std::memory_order_acquire) != MMSYSERR_NOERROR;
+        const HRESULT result = static_cast<HRESULT>(
+            wasapiError.load(std::memory_order_acquire));
+        return result != S_OK && result != E_PENDING;
+    }
+
     void startAudio() {
+        if (audioBackend == kAudioBackendWasapiShared ||
+            audioBackend == kAudioBackendWasapiExclusive) {
+            startWasapiAudio();
+            return;
+        }
         resetAudioDiagnostics();
         audioError.store(MMSYSERR_NOERROR, std::memory_order_release);
         audioWakeEvent.store(CreateEventW(nullptr, FALSE, FALSE, nullptr),
@@ -1388,6 +1401,174 @@ private:
                    audioDeviceName.c_str(), audioFramesPerBuffer,
                    1000.0 * double(audioFramesPerBuffer) / kAudioRate);
         setStatus(opening);
+    }
+
+    void startWasapiAudio() {
+        resetAudioDiagnostics();
+        audioError.store(MMSYSERR_NOERROR, std::memory_order_release);
+        wasapiError.store(E_PENDING, std::memory_order_release);
+        audioWakeEvent.store(CreateEventW(nullptr, FALSE, FALSE, nullptr),
+                             std::memory_order_release);
+        wasapiInitEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (audioWakeEvent.load(std::memory_order_acquire) == nullptr ||
+            wasapiInitEvent == nullptr) {
+            wasapiError.store(HRESULT_FROM_WIN32(GetLastError()), std::memory_order_release);
+            stopAudio();
+            setStatus(L"Could not create the WASAPI worker events");
+            return;
+        }
+
+        audioRunning.store(true, std::memory_order_release);
+        try {
+            wasapiWorker = std::thread(&App::wasapiRenderWorker, this);
+        } catch (...) {
+            wasapiError.store(E_OUTOFMEMORY, std::memory_order_release);
+            stopAudio();
+            setStatus(L"Could not start the WASAPI render worker");
+            return;
+        }
+
+        const DWORD waitResult = WaitForSingleObject(wasapiInitEvent, 10000);
+        if (waitResult != WAIT_OBJECT_0) {
+            wasapiError.store(waitResult == WAIT_TIMEOUT
+                ? HRESULT_FROM_WIN32(WAIT_TIMEOUT)
+                : HRESULT_FROM_WIN32(GetLastError()), std::memory_order_release);
+            stopAudio();
+            setStatus(L"WASAPI output initialization timed out");
+            return;
+        }
+
+        const HRESULT result = static_cast<HRESULT>(
+            wasapiError.load(std::memory_order_acquire));
+        if (FAILED(result)) {
+            wchar_t message[192] {};
+            swprintf_s(message, L"WASAPI could not open this endpoint (HRESULT 0x%08lX)",
+                       static_cast<unsigned long>(result));
+            stopAudio();
+            setStatus(message);
+            return;
+        }
+
+        saveAudioSettings();
+        setAudioReadyStatus();
+    }
+
+    bool renderWasapiFrames(win::WasapiRenderOutput& output,
+                            BYTE* destination, UINT32 frameCount) {
+        if (destination == nullptr || frameCount == 0)
+            return false;
+        alignas(32) std::array<short, kMaximumAudioFrames * 2> pcm {};
+        UINT32 rendered = 0;
+        const size_t bytesPerFrame = output.blockAlign();
+        if (bytesPerFrame == 0)
+            return false;
+        while (rendered < frameCount && audioRunning.load(std::memory_order_acquire)) {
+            const int chunk = static_cast<int>(std::min<UINT32>(
+                static_cast<UINT32>(audioFramesPerBuffer), frameCount - rendered));
+            if (chunk <= 0 || chunk > kMaximumAudioFrames)
+                return false;
+            if (!renderAudioSamples(pcm.data(), chunk))
+                return false;
+            BYTE* outputBlock = destination + static_cast<size_t>(rendered) * bytesPerFrame;
+            const size_t outputBytes = static_cast<size_t>(chunk) * bytesPerFrame;
+            if (!output.convertPcm16(pcm.data(), static_cast<UINT32>(chunk),
+                                     outputBlock, outputBytes))
+                return false;
+            rendered += static_cast<UINT32>(chunk);
+        }
+        return rendered == frameCount;
+    }
+
+    void wasapiRenderWorker() {
+        DWORD taskIndex = 0;
+        HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+        mmcssRegistered.store(mmcssHandle != nullptr, std::memory_order_release);
+        if (mmcssHandle != nullptr) {
+            const BOOL applied = AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_HIGH);
+            mmcssPriorityApplied.store(applied == TRUE, std::memory_order_release);
+        }
+
+        HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        HRESULT result = FAILED(comResult) ? comResult : S_OK;
+        bool initSignaled = false;
+        win::WasapiRenderOutput output;
+        if (SUCCEEDED(result)) {
+            result = output.open(audioEndpointId,
+                audioBackend == kAudioBackendWasapiExclusive,
+                static_cast<UINT32>(audioFramesPerBuffer),
+                static_cast<UINT32>(kAudioRate));
+        }
+
+        if (SUCCEEDED(result)) {
+            audioSessionStarted = true;
+            BYTE* initialBuffer = nullptr;
+            result = output.getBuffer(output.bufferFrames(), &initialBuffer);
+            if (SUCCEEDED(result) &&
+                !renderWasapiFrames(output, initialBuffer, output.bufferFrames()))
+                result = E_FAIL;
+            if (SUCCEEDED(result))
+                result = output.releaseBuffer(output.bufferFrames());
+        }
+        if (SUCCEEDED(result))
+            result = output.start();
+
+        wasapiError.store(result, std::memory_order_release);
+        if (wasapiInitEvent != nullptr) {
+            SetEvent(wasapiInitEvent);
+            initSignaled = true;
+        }
+        if (SUCCEEDED(result)) {
+            audioPrimed.store(true, std::memory_order_release);
+            HANDLE stopEvent = audioWakeEvent.load(std::memory_order_acquire);
+            HANDLE events[2] = {stopEvent, output.eventHandle()};
+            while (audioRunning.load(std::memory_order_acquire)) {
+                const DWORD waitResult = WaitForMultipleObjects(2, events, FALSE, 2000);
+                if (waitResult == WAIT_OBJECT_0)
+                    break;
+                if (waitResult == WAIT_TIMEOUT)
+                    continue;
+                if (waitResult != WAIT_OBJECT_0 + 1) {
+                    result = HRESULT_FROM_WIN32(GetLastError());
+                    break;
+                }
+
+                UINT32 padding = 0;
+                result = output.currentPadding(padding);
+                if (FAILED(result))
+                    break;
+                if (padding > output.bufferFrames()) {
+                    result = AUDCLNT_E_BUFFER_SIZE_ERROR;
+                    break;
+                }
+                const UINT32 available = output.bufferFrames() - padding;
+                if (available == 0)
+                    continue;
+
+                BYTE* destination = nullptr;
+                result = output.getBuffer(available, &destination);
+                if (FAILED(result))
+                    break;
+                const bool rendered = renderWasapiFrames(output, destination, available);
+                const HRESULT releaseResult = output.releaseBuffer(available);
+                if (!rendered) {
+                    result = E_FAIL;
+                    break;
+                }
+                if (FAILED(releaseResult)) {
+                    result = releaseResult;
+                    break;
+                }
+            }
+        }
+        output.stop();
+        if (FAILED(result))
+            wasapiError.store(result, std::memory_order_release);
+        if (!initSignaled && wasapiInitEvent != nullptr)
+            SetEvent(wasapiInitEvent);
+        if (SUCCEEDED(comResult))
+            CoUninitialize();
+        if (mmcssHandle != nullptr)
+            AvRevertMmThreadCharacteristics(mmcssHandle);
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
@@ -1956,6 +2137,17 @@ private:
             return false;
 
         auto& buffer = audioBuffers[index];
+        if (!renderAudioSamples(buffer.samples.data(), audioFramesPerBuffer))
+            return false;
+        buffer.header.dwBufferLength = static_cast<DWORD>(audioFramesPerBuffer * 4);
+        return true;
+    }
+
+    bool renderAudioSamples(short* destination, int frameCount) {
+        if (destination == nullptr || frameCount <= 0 ||
+            !audioRunning.load(std::memory_order_acquire))
+            return false;
+
         const bool captureDiagnostic =
             automaticDiagnosticActive.load(std::memory_order_acquire);
         const std::uint32_t frameOffset = captureDiagnostic
@@ -1966,9 +2158,8 @@ private:
         LARGE_INTEGER begin {};
         LARGE_INTEGER end {};
         QueryPerformanceCounter(&begin);
-        renderer->renderPcm16(buffer.samples.data(), audioFramesPerBuffer);
+        renderer->renderPcm16(destination, frameCount);
         QueryPerformanceCounter(&end);
-        buffer.header.dwBufferLength = static_cast<DWORD>(audioFramesPerBuffer * 4);
 
         std::uint64_t renderTicks = 0;
         if (end.QuadPart >= begin.QuadPart) {
@@ -1979,18 +2170,22 @@ private:
         if (captureDiagnostic) {
             const std::uint32_t remaining = kAutomaticDiagnosticFrames - frameOffset;
             const std::uint32_t copiedFrames = std::min<std::uint32_t>(
-                static_cast<std::uint32_t>(audioFramesPerBuffer), remaining);
+                static_cast<std::uint32_t>(frameCount), remaining);
             const std::size_t sampleOffset = static_cast<std::size_t>(frameOffset) * 2;
             const std::size_t sampleCount = static_cast<std::size_t>(copiedFrames) * 2;
             if (sampleOffset + sampleCount > automaticDiagnosticPcm.size()) {
                 automaticDiagnosticActive.store(false, std::memory_order_release);
                 automaticDiagnosticFinished.store(true, std::memory_order_release);
-                audioError.store(MMSYSERR_ERROR, std::memory_order_release);
+                if (audioBackend == kAudioBackendWinMM)
+                    audioError.store(MMSYSERR_ERROR, std::memory_order_release);
+                else
+                    wasapiError.store(HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER),
+                                      std::memory_order_release);
                 audioRunning.store(false, std::memory_order_release);
                 return false;
             }
 
-            std::copy_n(buffer.samples.data(), sampleCount,
+            std::copy_n(destination, sampleCount,
                         automaticDiagnosticPcm.data() + sampleOffset);
             if (automaticDiagnosticBlockIndex < automaticDiagnosticRenderTicks.size())
                 automaticDiagnosticRenderTicks[automaticDiagnosticBlockIndex] = renderTicks;
@@ -2289,6 +2484,8 @@ private:
 
         if (audioWorker.joinable())
             audioWorker.join();
+        if (wasapiWorker.joinable())
+            wasapiWorker.join();
 
         {
             std::lock_guard<std::mutex> lock(waveOutMutex);
@@ -2325,9 +2522,13 @@ private:
             if (eventToClose != nullptr)
                 CloseHandle(eventToClose);
         }
+        if (wasapiInitEvent != nullptr) {
+            CloseHandle(wasapiInitEvent);
+            wasapiInitEvent = nullptr;
+        }
         completedBufferMask.store(0, std::memory_order_release);
 
-        if (waveOut == nullptr)
+        if (waveOut == nullptr && !wasapiWorker.joinable())
             writeAudioDiagnostics();
     }
 
