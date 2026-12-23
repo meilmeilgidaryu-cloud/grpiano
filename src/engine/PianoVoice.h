@@ -260,8 +260,14 @@ public:
         float noiseEnvelope[PianoModel::noiseBands()][kChunk];
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
         float noteEnvelope[kChunk];
-        std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
-        float bodyDamper = bodyDamperState;
+        // Damper state is unused until the note is released. Avoid copying the
+        // 128-float partial state for the common held-note render path.
+        std::array<float, PianoModel::partials()> partialDamper;
+        float bodyDamper = 1.f;
+        if (damping) {
+            partialDamper = partialDamperState;
+            bodyDamper = bodyDamperState;
+        }
 
         // Locate segments once at block start; advance only when needed.
         int envelopeSegment = 0;
