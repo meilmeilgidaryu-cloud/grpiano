@@ -17,7 +17,6 @@ class PianoVoice {
 public:
     static constexpr int kOsc = PianoModel::partials() * 2;
     static constexpr int kBody = PianoModel::bodyModes();
-    static constexpr int kPartialStride = (PianoModel::partials() + 7) & ~7;
 
     bool active = false, held = false, sustained = false, dying = false;
     int channel = 0, note = 0;
@@ -160,7 +159,6 @@ public:
         }
         for (int i = used; i < kOsc; ++i)
             clearOscillator(i);
-        rebuildActivePartialEnvelopeCache();
 
         for (int b = 0; b < PianoModel::noiseBands(); ++b)
             configureNoiseBand(b);
@@ -264,17 +262,12 @@ public:
         float noiseEnvelope[PianoModel::noiseBands()][kChunk];
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
         float noteEnvelope[kChunk];
-        // Only active partial damper lanes are copied. Partial amplitude curves
-        // are cached in compact slot order and interpolated eight at a time.
-        alignas(32) std::array<float, kPartialStride> partialDamper {};
-        alignas(32) std::array<float, kPartialStride> partialDamperStepActive {};
+        // Damper state is unused until the note is released. Avoid copying the
+        // 128-float partial state for the common held-note render path.
+        std::array<float, PianoModel::partials()> partialDamper;
         float bodyDamper = 1.f;
         if (damping) {
-            for (int slot = 0; slot < activePartialCount; ++slot) {
-                const int harmonic = activePartialIndex[slot];
-                partialDamper[slot] = partialDamperState[harmonic];
-                partialDamperStepActive[slot] = partialDamperStep[harmonic];
-            }
+            partialDamper = partialDamperState;
             bodyDamper = bodyDamperState;
         }
 
@@ -304,26 +297,25 @@ public:
             const float damperGain = damping ? bodyDamper : 1.f;
             noteEnvelope[k] = commonEnvelope * killGain * damperGain;
 
-            // The transposed cache keeps all active partial curves contiguous.
-            // Retain the original scalar interpolation and multiplication order
-            // exactly: this avoids any FMA/reassociation differences in rendered PCM.
-            const float* amplitude0 = partialAmplitudeByPoint.data()
-                + static_cast<std::size_t>(partialSegment) * kPartialStride;
-            const float* amplitude1 = partialAmplitudeByPoint.data()
-                + static_cast<std::size_t>(partialSegment + 1) * kPartialStride;
-#if defined(_MSC_VER)
-#pragma loop(no_vector)
-#endif
-            for (int slot = 0; slot < activePartialCount; ++slot) {
-                const float partial = amplitude0[slot]
-                    + (amplitude1[slot] - amplitude0[slot]) * partialFraction;
-                if (damping) {
-                    partialEnvelope[k][slot] = commonEnvelope * partial * masterGain
-                        * partialDamper[slot] * killGain;
-                    partialDamper[slot] *= partialDamperStepActive[slot];
-                } else {
-                    partialEnvelope[k][slot] = commonEnvelope * partial
-                        * masterGain * killGain;
+            // Only partials with live oscillator lanes are consumed below.
+            // The index list is rebuilt at note-on and after oscillator compaction.
+            if (damping) {
+                // Released notes advance recursive damper state per active partial.
+                for (int active = 0; active < activePartialCount; ++active) {
+                    const int h = activePartialIndex[active];
+                    const float partial = interpolateCurve(
+                        measured.partial[h].amplitude, partialSegment, partialFraction);
+                    partialEnvelope[k][h] = commonEnvelope * partial * masterGain
+                                          * partialDamper[h] * killGain;
+                    partialDamper[h] *= partialDamperStep[h];
+                }
+            } else {
+                // The common held-note path needs no damper loads or per-partial branches.
+                for (int active = 0; active < activePartialCount; ++active) {
+                    const int h = activePartialIndex[active];
+                    const float partial = interpolateCurve(
+                        measured.partial[h].amplitude, partialSegment, partialFraction);
+                    partialEnvelope[k][h] = commonEnvelope * partial * masterGain * killGain;
                 }
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
@@ -339,10 +331,7 @@ public:
                 bodyDamper *= bodyDamperStep;
         }
         if (damping) {
-            for (int slot = 0; slot < activePartialCount; ++slot) {
-                const int harmonic = activePartialIndex[slot];
-                partialDamperState[harmonic] = partialDamper[slot];
-            }
+            partialDamperState = partialDamper;
             bodyDamperState = bodyDamper;
         }
 
@@ -471,7 +460,7 @@ private:
         // Oscillator-to-partial mapping is stable for the entire audio chunk.
         int pidx[8];
         for (int lane = 0; lane < 8; ++lane)
-            pidx[lane] = partialSlot[i + lane];
+            pidx[lane] = partialIndex[i + lane];
 
         for (int k = 0; k < n; ++k) {
             // The eight lanes are independent gathers from one sample-major
@@ -527,11 +516,7 @@ private:
     float sustainAmount = 0.f;
     float stereoWidthCorrection = 1.f;
     alignas(32) std::array<int, kOsc> partialIndex {};
-    alignas(32) std::array<int, kOsc> partialSlot {};
     alignas(32) std::array<int, PianoModel::partials()> activePartialIndex {};
-    alignas(32) std::array<int, PianoModel::partials()> activePartialSlotForHarmonic {};
-    alignas(32) std::array<float, PianoModel::partialPoints() * kPartialStride>
-        partialAmplitudeByPoint {};
     std::array<uint8_t, PianoModel::partials()> activePartialMask {};
     int activePartialCount = 0;
     // Body modes padded to multiple of 8 for SIMD (kBody==24)
@@ -573,33 +558,6 @@ private:
         gl[i] = gr[i] = panScale[i] = 0.f;
         splitRatio[i] = 1.0;
         partialIndex[i] = -1;
-        partialSlot[i] = -1;
-    }
-
-    void rebuildActivePartialEnvelopeCache() {
-        activePartialSlotForHarmonic.fill(-1);
-        partialSlot.fill(-1);
-        for (int slot = 0; slot < activePartialCount; ++slot) {
-            const int harmonic = activePartialIndex[slot];
-            if (harmonic >= 0 && harmonic < PianoModel::partials())
-                activePartialSlotForHarmonic[static_cast<size_t>(harmonic)] = slot;
-        }
-
-        for (int i = 0; i < count; ++i) {
-            const int harmonic = partialIndex[i];
-            if (harmonic >= 0 && harmonic < PianoModel::partials())
-                partialSlot[i] =
-                    activePartialSlotForHarmonic[static_cast<size_t>(harmonic)];
-        }
-
-        for (int point = 0; point < PianoModel::partialPoints(); ++point) {
-            float* row = partialAmplitudeByPoint.data()
-                + static_cast<std::size_t>(point) * kPartialStride;
-            for (int slot = 0; slot < activePartialCount; ++slot) {
-                const int harmonic = activePartialIndex[slot];
-                row[slot] = measured.partial[harmonic].amplitude[point];
-            }
-        }
     }
 
     void add(float hz, float gain, int harmonic, float split, float panMultiplier, float phase) {
@@ -956,7 +914,6 @@ private:
                 }
             }
         }
-        rebuildActivePartialEnvelopeCache();
         for (int i = count; i < used; ++i)
             clearOscillator(i);
         used = align8(count);
