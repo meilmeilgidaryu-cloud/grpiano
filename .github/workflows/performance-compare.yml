@@ -125,6 +125,32 @@ jobs:
             [System.IO.File]::WriteAllText($path, $code, [System.Text.Encoding]::UTF8)
           }
 
+      - name: Repair legacy frame-based diagnostic references in baseline source
+        shell: pwsh
+        run: |
+          # The direct predecessor may contain the frame-based DiagnosticSegment
+          # declaration with the old block-based member names at the CSV write.
+          # Repair only the temporary baseline checkout; never modify the optimized
+          # source or the repository's historical commit.
+          $path = 'baseline-src/standalone/windows_app.cpp'
+          $code = [System.IO.File]::ReadAllText($path)
+          if (!$code.Contains('std::uint32_t firstFrame;') -or
+              !$code.Contains('std::uint32_t lastFrame;')) {
+            throw 'Baseline DiagnosticSegment is not the expected frame-based layout.'
+          }
+          if ($code.Contains('segment.firstBlock')) {
+            $code = $code.Replace('segment.firstBlock', 'segment.firstFrame')
+          }
+          if ($code.Contains('segment.lastBlock')) {
+            $code = $code.Replace('segment.lastBlock', 'segment.lastFrame')
+          }
+          if ($code.Contains('segment.firstBlock') -or $code.Contains('segment.lastBlock')) {
+            throw 'Legacy DiagnosticSegment member references remain in baseline source.'
+          }
+          $code = $code.Replace('segment,first_block,last_block,peak_pcm16',
+                                'segment,first_frame,last_frame,peak_pcm16')
+          [System.IO.File]::WriteAllText($path, $code, [System.Text.Encoding]::UTF8)
+
       - name: Configure baseline and optimized Standalone builds
         shell: pwsh
         run: |
