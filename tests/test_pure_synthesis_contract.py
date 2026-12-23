@@ -4,10 +4,12 @@ from pathlib import Path
 import csv
 import tempfile
 import re
+import sys
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
 RUNTIME_FILES = (
     "src/engine/PianoVoice.h",
     "src/engine/DataInterface.h",
@@ -414,11 +416,6 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("create_header(measurements", generator)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 class RepeatRenderDeadlineTests(unittest.TestCase):
     def _write_run(self, folder, name, p99, maximum=None):
         path = folder / name
@@ -473,3 +470,7 @@ class RepeatRenderDeadlineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "1/3 independent"):
                 validate_runs(paths)
 
+
+
+if __name__ == "__main__":
+    unittest.main()
