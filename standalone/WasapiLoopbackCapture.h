@@ -31,7 +31,7 @@ public:
     WasapiLoopbackCapture(const WasapiLoopbackCapture&) = delete;
     WasapiLoopbackCapture& operator=(const WasapiLoopbackCapture&) = delete;
 
-    bool start(double durationSeconds) {
+    bool start(double durationSeconds, std::wstring endpointId = {}) {
         stop();
         bytes.clear();
         formatBytes.clear();
@@ -43,7 +43,8 @@ public:
         stopRequested.store(false, std::memory_order_release);
         durationSeconds = std::clamp(durationSeconds, 1.0, 30.0);
         try {
-            worker = std::thread(&WasapiLoopbackCapture::run, this, durationSeconds);
+            worker = std::thread(&WasapiLoopbackCapture::run, this,
+                                 durationSeconds, std::move(endpointId));
             return true;
         } catch (...) {
             error.store(E_OUTOFMEMORY, std::memory_order_release);
@@ -74,7 +75,7 @@ private:
         captureFinished.store(true, std::memory_order_release);
     }
 
-    void run(double durationSeconds) {
+    void run(double durationSeconds, std::wstring endpointId) {
         const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(comResult)) {
             finish(comResult, false);
@@ -94,8 +95,11 @@ private:
                 __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                 __uuidof(IMMDeviceEnumerator),
                 reinterpret_cast<void**>(enumerator.put()));
-            if (SUCCEEDED(result))
-                result = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put());
+            if (SUCCEEDED(result)) {
+                result = endpointId.empty()
+                    ? enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put())
+                    : enumerator->GetDevice(endpointId.c_str(), device.put());
+            }
             if (SUCCEEDED(result))
                 result = device->Activate(
                     __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
