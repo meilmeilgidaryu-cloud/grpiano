@@ -2131,6 +2131,13 @@ private:
             << (automaticDiagnosticLoopbackEndpointId.empty()
                 ? "default Windows render endpoint" : "selected WASAPI endpoint")
             << ",text,WinMM capture uses the default endpoint; WASAPI capture follows the selected endpoint when an endpoint ID is present\n";
+        csv << "wasapi_loopback_selected_piano_signal_expectation,"
+            << (audioBackend == kAudioBackendWasapiExclusive
+                ? "not guaranteed; exclusive stream bypasses the shared audio-engine mix"
+                : audioBackend == kAudioBackendWinMM
+                    ? "not guaranteed if the selected WinMM device differs from the default render endpoint"
+                    : "selected WASAPI Shared endpoint mix")
+            << ",text,loopback is not a physical DAC recording\n";
         csv << "wasapi_loopback_endpoint_id,"
             << csvEscapeField(utf8FromWide(automaticDiagnosticLoopbackEndpointId))
             << ",text,empty means the Windows default render endpoint\n";
