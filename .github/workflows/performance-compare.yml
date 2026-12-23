@@ -29,7 +29,7 @@ jobs:
       - name: Checkout pre-optimization baseline
         uses: actions/checkout@v4
         with:
-          ref: b3c68417c0c21ae81b4ef0b61e43d4ddfe2b16f9
+          ref: 9e512fb828a173def9a8be6a0bcda6788091eaa9
           path: baseline-src
 
       - uses: actions/setup-python@v5
