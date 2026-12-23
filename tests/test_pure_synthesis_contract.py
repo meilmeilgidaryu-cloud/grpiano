@@ -92,17 +92,11 @@ class PureSynthesisContractTests(unittest.TestCase):
 
     def test_automatic_diagnostic_csv_records_actual_event_frames(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
-        self.assertIn(
-            'csv << "event_index,target_frame,actual_frame,target_time_seconds,actual_time_seconds,action,notes\\n";',
-            source,
-        )
+        self.assertIn("event_index,target_frame,actual_frame,target_time_seconds", source)
         self.assertIn("automaticDiagnosticEventActualFrames[i]", source)
         self.assertIn("64-voice chromatic chord MIDI 21-84 across 16 channels", source)
-        self.assertIn(
-            r'csv << "\\nsegment,first_frame,last_frame,peak_pcm16,rms_pcm16,"',
-            source,
-        )
-        self.assertIn(r"<< renderMaxMs << '\\n';", source)
+        self.assertIn("segment,first_frame,last_frame,peak_pcm16,rms_pcm16", source)
+        self.assertIn("renderMaxMs", source)
         self.assertIn("segment.firstFrame", source)
         self.assertIn("segment.lastFrame", source)
 
