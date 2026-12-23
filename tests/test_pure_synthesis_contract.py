@@ -1,6 +1,8 @@
 """Guard the instrument against accidentally reintroducing sample playback."""
 
 from pathlib import Path
+import csv
+import tempfile
 import re
 import unittest
 
@@ -205,6 +207,9 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn('"p99_render_time_change_pct_by_voice_count"', source)
         self.assertIn('"p99_render_time_change_pct_overall"', source)
 
+
+        pool = (ROOT / "src/engine/VoiceThreadPool.h").read_text(encoding="utf-8")
+        self.assertIn("SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL)", pool)
 
     def test_standalone_selftest_covers_all_selectable_audio_buffers(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
@@ -411,3 +416,60 @@ class PureSynthesisContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class RepeatRenderDeadlineTests(unittest.TestCase):
+    def _write_run(self, folder, name, p99, maximum=None):
+        path = folder / name
+        fields = [
+            "voices", "sample_rate_hz", "frames_per_block", "measured_blocks",
+            "buffer_budget_ms", "mean_ms", "p50_ms", "p95_ms", "p99_ms",
+            "max_ms", "max_budget_percent", "peak_pcm16", "checksum",
+        ]
+        row = {
+            "voices": 128,
+            "sample_rate_hz": 48000,
+            "frames_per_block": 512,
+            "measured_blocks": 256,
+            "buffer_budget_ms": "10.666667",
+            "mean_ms": "5.0",
+            "p50_ms": "5.0",
+            "p95_ms": "6.0",
+            "p99_ms": str(p99),
+            "max_ms": str(maximum if maximum is not None else max(p99, 6.0)),
+            "max_budget_percent": "80.0",
+            "peak_pcm16": 1000,
+            "checksum": 123456,
+        }
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields)
+            writer.writeheader()
+            writer.writerow(row)
+        return path
+
+    def test_all_three_repeats_must_meet_128_voice_p99(self):
+        from validate_repeat_render_benchmark import validate_runs
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            paths = [
+                self._write_run(folder, "run-1.csv", 7.1),
+                self._write_run(folder, "run-2.csv", 8.0),
+                self._write_run(folder, "run-3.csv", 9.0),
+            ]
+            self.assertEqual(len(validate_runs(paths)), 3)
+
+    def test_single_outlier_repeat_is_not_hidden_by_the_median(self):
+        from validate_repeat_render_benchmark import validate_runs
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            paths = [
+                self._write_run(folder, "run-1.csv", 12.6, 13.0),
+                self._write_run(folder, "run-2.csv", 7.8, 8.2),
+                self._write_run(folder, "run-3.csv", 6.1, 6.5),
+            ]
+            with self.assertRaisesRegex(ValueError, "1/3 independent"):
+                validate_runs(paths)
+

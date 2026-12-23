@@ -163,6 +163,9 @@ public:
 private:
     void workerLoop(unsigned workerIndex) noexcept {
 #if defined(_WIN32)
+        // Render workers are part of the active audio path. Run slightly above
+        // normal application work, but below MMCSS/real-time host audio threads.
+        (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         const HANDLE event = workerEvents_[workerIndex - 1];
         for (;;) {
             const DWORD waitResult = WaitForSingleObject(event, INFINITE);

@@ -8,6 +8,7 @@ on:
       - 'tools/compare_render_benchmark.py'
       - 'tools/aggregate_render_benchmark.py'
       - 'tools/validate_render_benchmark.py'
+      - 'tools/validate_repeat_render_benchmark.py'
       - 'src/engine/PianoVoice.h'
       - 'src/engine/VoiceThreadPool.h'
       - 'src/engine/Sympathetic.h'
@@ -251,6 +252,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Optimized 128-voice held-render p99 deadline gate failed.' }
           python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv --require-128-voice-p99
           if ($LASTEXITCODE -ne 0) { throw 'Optimized 128-voice release-tail p99 deadline gate failed.' }
+          python optimized-src/tools/validate_repeat_render_benchmark.py --voices 128 Optimized-Run-1.csv Optimized-Run-2.csv Optimized-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'An individual optimized 128-voice held-render repeat missed its p99 deadline.' }
+          python optimized-src/tools/validate_repeat_render_benchmark.py --voices 128 Optimized-Tail-Run-1.csv Optimized-Tail-Run-2.csv Optimized-Tail-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'An individual optimized 128-voice release-tail repeat missed its p99 deadline.' }
 
       - name: Upload same-runner performance comparison
         if: always()
