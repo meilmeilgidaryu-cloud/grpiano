@@ -326,7 +326,7 @@ private:
             // Each worker owns a different PianoVoice and a different scratch
             // pair. The caller performs the deterministic final reduction.
             job.voices[voiceIndex].render(
-                destination.left, destination.right, job.samples, 0.20f);
+                destination.left, destination.right, job.samples, 1.0f);
         }
     }
 
@@ -353,8 +353,8 @@ private:
                 const int voiceIndex = activeIndices[static_cast<size_t>(active)];
                 const auto& source = voiceMixScratch[static_cast<size_t>(voiceIndex)];
                 for (int sample = 0; sample < samples; ++sample) {
-                    left[sample] += source.left[sample];
-                    right[sample] += source.right[sample];
+                    left[sample] += source.left[sample] * 0.20f;
+                    right[sample] += source.right[sample] * 0.20f;
                 }
             }
             return;
