@@ -777,10 +777,14 @@ private:
     }
 
     void setAudioReadyStatus() {
-        wchar_t text[320] {};
+        wchar_t text[384] {};
         const double periodMs = 1000.0 * double(audioFramesPerBuffer) / kAudioRate;
-        swprintf_s(text, L"READY  |  %ls  |  48 kHz stereo  |  %d frames  |  %.2f ms",
-                   audioDeviceName.c_str(), audioFramesPerBuffer, periodMs);
+        const wchar_t* driver = audioBackend == kAudioBackendWinMM
+            ? L"WinMM" : audioBackend == kAudioBackendWasapiShared
+                ? L"WASAPI Shared" : audioBackend == kAudioBackendWasapiExclusive
+                    ? L"WASAPI Exclusive" : L"ASIO";
+        swprintf_s(text, L"READY  |  %ls  |  %ls  |  48 kHz stereo  |  %d frames  |  %.2f ms",
+                   driver, audioDeviceName.c_str(), audioFramesPerBuffer, periodMs);
         setStatus(text);
     }
 
@@ -2989,6 +2993,8 @@ private:
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
     HWND audioOutputLabel = nullptr;
+    HWND audioBackendCombo = nullptr;
+    HWND audioDeviceLabel = nullptr;
     HWND audioDeviceCombo = nullptr;
     HWND audioBufferLabel = nullptr;
     HWND audioBufferCombo = nullptr;
@@ -3006,10 +3012,13 @@ private:
     HWND softCheck = nullptr;
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
+    AudioBackend audioBackend = kAudioBackendWinMM;
     UINT audioDeviceId = WAVE_MAPPER;
     std::wstring audioDeviceName = L"Default Windows output";
+    std::wstring audioEndpointId;
     int audioFramesPerBuffer = kAudioFrames;
     std::vector<UINT> audioDeviceIds;
+    std::vector<std::wstring> audioEndpointIds;
     std::vector<std::wstring> audioDeviceNames;
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
     std::array<bool, kAudioBufferCount> audioBufferPrepared {};
@@ -3019,8 +3028,10 @@ private:
     std::atomic<bool> audioRunning {false};
     std::atomic<bool> audioPrimed {false};
     std::atomic<MMRESULT> audioError {MMSYSERR_NOERROR};
+    std::atomic<long> wasapiError {E_PENDING};
 
     std::atomic<HANDLE> audioWakeEvent {nullptr};
+    HANDLE wasapiInitEvent = nullptr;
     std::atomic<std::uint32_t> completedBufferMask {0};
     std::array<std::atomic<bool>, kAudioBufferCount> bufferOnDevice {};
     std::array<std::atomic<std::uint64_t>, kAudioBufferCount> lastBufferCompletedTicks {};
@@ -3028,6 +3039,7 @@ private:
     std::atomic<int> minimumQueuedBufferCount {kAudioBufferCount};
     std::mutex waveOutMutex;
     std::thread audioWorker;
+    std::thread wasapiWorker;
     win::WasapiLoopbackCapture wasapiLoopback;
     std::vector<short> automaticDiagnosticPcm;
     std::atomic<bool> automaticDiagnosticActive {false};
