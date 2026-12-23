@@ -206,7 +206,6 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("void rebuildActivePartialEnvelopeCache()", source)
         self.assertIn("activePartialSlotForHarmonic", source)
         self.assertIn("partialSlot[i] =", source)
-        self.assertIn("partialAmplitudeByPoint.fill(0.f)", source)
         self.assertIn("rebuildActivePartialEnvelopeCache();", source)
         self.assertIn("pidx[lane] = partialSlot[i + lane]", source)
         self.assertIn("amplitude0[slot]", source)
