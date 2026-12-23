@@ -208,14 +208,23 @@ class PureSynthesisContractTests(unittest.TestCase):
 
     def test_standalone_selftest_covers_all_selectable_audio_buffers(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
-        begin = source.index("static bool runSelfTest()")
-        end = source.index("\nprivate:", begin)
+        begin = source.index("static __declspec(noinline) bool runBufferBoundarySelfTest()")
+        end = source.index("static __declspec(noinline) bool runParallelVoiceParitySelfTest()", begin)
         body = source[begin:end]
         self.assertIn("const std::array<int, 3> sampleRates = {44100, 48000, 96000}", body)
         self.assertIn("for (const int blockFrames : kAudioBufferOptions)", body)
+        self.assertIn("testRenderer->prepare(sampleRate, false)", body)
         self.assertIn("kMaximumAudioFrames * 2", body)
         self.assertIn("renderedPcm != referencePcm", body)
         self.assertIn("testRenderer->renderPcm16(blockPcm.data(), frames)", body)
+
+        parity_begin = end
+        parity_end = source.index("static bool runSelfTest()", parity_begin)
+        parity = source[parity_begin:parity_end]
+        self.assertIn("for (const int voiceCount : {16, 64, 128})", parity)
+        self.assertIn("serialRenderer->prepare(48000.0, false)", parity)
+        self.assertIn("parallelRenderer->prepare(48000.0, true)", parity)
+        self.assertIn("serialPcm != parallelPcm", parity)
 
     def test_standalone_wasapi_backend_uses_event_driven_output_and_real_pcm_conversion(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
