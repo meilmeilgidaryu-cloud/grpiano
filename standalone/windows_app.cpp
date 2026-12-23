@@ -913,12 +913,16 @@ private:
                 selectedAudioBackend = static_cast<AudioBackend>(selected);
                 refreshAudioDevices();
             }
-            setStatus(audioBackend == kAudioBackendAsio
+            setStatus(selectedAudioBackend == kAudioBackendAsio
                 ? L"ASIO requires the separately licensed Steinberg ASIO SDK; this build does not enable it"
                 : L"Audio driver changed  |  Select an endpoint and press APPLY");
         } else if ((id == kAudioDeviceComboId || id == kAudioBufferComboId) &&
             notification == CBN_SELCHANGE) {
-            setStatus(L"Audio selection changed  |  Press APPLY to restart the output safely");
+            if (id == kAudioBufferComboId &&
+                selectedAudioBackend == kAudioBackendWasapiShared)
+                setStatus(L"WASAPI Shared render chunk changed  |  Windows controls the endpoint buffer period  |  Press APPLY");
+            else
+                setStatus(L"Audio selection changed  |  Press APPLY to restart the output safely");
         } else if (id == kAudioApplyButtonId && notification == BN_CLICKED) {
             applyAudioSettings();
         } else if (id == kAudioRefreshButtonId && notification == BN_CLICKED) {
@@ -995,6 +999,10 @@ private:
     void refreshAudioDevices() {
         if (audioDeviceCombo == nullptr)
             return;
+        if (audioBufferLabel != nullptr) {
+            SetWindowTextW(audioBufferLabel,
+                selectedAudioBackend == kAudioBackendWasapiShared ? L"CHUNK" : L"BUFFER");
+        }
 
         SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
         audioDeviceIds.clear();
@@ -1915,15 +1923,21 @@ private:
         automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
         automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
         automaticDiagnosticLoopbackSaved = false;
+        automaticDiagnosticLoopbackEndpointId =
+            (audioBackend == kAudioBackendWasapiShared ||
+             audioBackend == kAudioBackendWasapiExclusive)
+                ? audioEndpointId : std::wstring {};
         if (diagnosticButton != nullptr)
             EnableWindow(diagnosticButton, FALSE);
         automaticDiagnosticWaitingForLoopback = true;
-        if (!wasapiLoopback.start(13.0)) {
+        if (!wasapiLoopback.start(13.0, automaticDiagnosticLoopbackEndpointId)) {
             automaticDiagnosticWaitingForLoopback = false;
             automaticDiagnosticActive.store(true, std::memory_order_release);
             setStatus(L"WASAPI loopback start failed; capturing pre-output PCM only");
         } else {
-            setStatus(L"Starting default Windows render-endpoint loopback capture...");
+            setStatus(automaticDiagnosticLoopbackEndpointId.empty()
+                ? L"Starting default Windows render-endpoint loopback capture..."
+                : L"Starting selected WASAPI endpoint loopback capture...");
         }
     }
 
@@ -2043,9 +2057,10 @@ private:
             return false;
         csv << "metric,value,unit,notes\n";
         csv << "sample_rate_hz," << kAudioRate << ",Hz,\n";
-        csv << "frames_per_waveout_buffer," << audioFramesPerBuffer << ",frames,\n";
-        csv << "buffer_period_ms," << std::fixed << std::setprecision(6)
-            << 1000.0 * double(audioFramesPerBuffer) / kAudioRate << ",ms,\n";
+        csv << "frames_per_render_chunk," << audioFramesPerBuffer << ",frames,\n";
+        csv << "render_chunk_period_ms," << std::fixed << std::setprecision(6)
+            << 1000.0 * double(audioFramesPerBuffer) / kAudioRate
+            << ",ms,render chunk duration rather than hardware period for WASAPI Shared\n";
         csv << "audio_backend," << (audioBackend == kAudioBackendWinMM ? "WinMM"
             : audioBackend == kAudioBackendWasapiShared ? "WASAPI Shared"
             : audioBackend == kAudioBackendWasapiExclusive ? "WASAPI Exclusive"
@@ -2070,9 +2085,17 @@ private:
         const bool hasEndpointFormat = endpointFormatBytes.size() >= sizeof(WAVEFORMATEX);
         if (hasEndpointFormat)
             std::memcpy(&endpointFormat, endpointFormatBytes.data(), sizeof(endpointFormat));
+        csv << "wasapi_loopback_endpoint_selection,"
+            << (automaticDiagnosticLoopbackEndpointId.empty()
+                ? "default Windows render endpoint" : "selected WASAPI endpoint")
+            << ",text,WinMM capture uses the default endpoint; WASAPI capture follows the selected endpoint when an endpoint ID is present\n";
+        csv << "wasapi_loopback_endpoint_id,"
+            << std::string(automaticDiagnosticLoopbackEndpointId.begin(),
+                           automaticDiagnosticLoopbackEndpointId.end())
+            << ",text,empty means the Windows default render endpoint\n";
         csv << "wasapi_loopback_status,"
             << (automaticDiagnosticLoopbackSaved ? "success" : "unavailable")
-            << ",state,shared-mode default render endpoint mix\n";
+            << ",state,selected or default shared-mode render endpoint mix\n";
         csv << "wasapi_loopback_hresult," << static_cast<long>(wasapiLoopback.result())
             << ",HRESULT,zero indicates success\n";
         csv << "wasapi_endpoint_sample_rate_hz,"
@@ -2091,7 +2114,7 @@ private:
                 ? double(wasapiLoopback.capturedFrames()) / endpointFormat.nSamplesPerSec : 0.0)
             << ",seconds,capture starts shortly before the automated sequence\n";
         csv << "wasapi_loopback_capture_point,shared_audio_engine_mix,stage,"
-               "default render endpoint loopback before physical DAC and analog output\n";
+               "selected/default render endpoint loopback before physical DAC and analog output\n";
         csv << "wasapi_loopback_wav_file,"
             << (automaticDiagnosticLoopbackSaved ? "AudioEndpointLoopback.wav" : "unavailable")
             << ",file,\n";
@@ -2535,9 +2558,13 @@ private:
         metric("callback_to_refill_p99", refill.p99, "ms");
         metric("callback_to_refill_max", refill.maximum, "ms");
         metric("minimum_queued_buffers",
-               double(minimumQueuedBufferCount.load(std::memory_order_relaxed)), "buffers");
+               audioBackend == kAudioBackendWinMM
+                   ? double(minimumQueuedBufferCount.load(std::memory_order_relaxed)) : -1.0,
+               "buffers (-1=not applicable to WASAPI)");
         metric("queued_buffers_at_shutdown",
-               double(queuedBufferCount.load(std::memory_order_relaxed)), "buffers");
+               audioBackend == kAudioBackendWinMM
+                   ? double(queuedBufferCount.load(std::memory_order_relaxed)) : -1.0,
+               "buffers (-1=not applicable to WASAPI)");
         metric("command_queue_audio_lock_contention_count",
                double(commands.lockContentionCount()), "count",
                "audio worker deferred a command poll rather than waiting on the producer lock");
@@ -2560,7 +2587,7 @@ private:
         metric("refill_latency_sample_overflow_count",
                double(refillLatencyOverflowCount), "count");
         metric("hardware_underrun_counter_available", 0.0, "bool",
-               "WinMM does not expose a direct hardware-underrun counter");
+               "the current WinMM/WASAPI render paths do not expose a direct hardware-underrun counter");
     }
 
     void stopAudio() {
@@ -3148,6 +3175,7 @@ private:
     std::atomic<bool> automaticDiagnosticLockout {false};
     bool automaticDiagnosticWaitingForLoopback = false;
     bool automaticDiagnosticLoopbackSaved = false;
+    std::wstring automaticDiagnosticLoopbackEndpointId;
     std::atomic<bool> automaticDiagnosticFinished {false};
     std::atomic<std::uint32_t> automaticDiagnosticCapturedFrames {0};
     std::vector<std::uint64_t> automaticDiagnosticRenderTicks;
