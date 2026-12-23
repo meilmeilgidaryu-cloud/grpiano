@@ -86,39 +86,61 @@ public:
             stepCr[i] = stepCi[i] = stepDrive[i] = 0.f;
         }
 
-        // The first group in each accumulation bank writes all active
-        // samples before later groups add to them. No full 2 KiB clear needed.
+        // Many notes leave most sympathetic resonators completely unexcited:
+        // low/mid strings have zero drive until their key or sustain damper lifts.
+        // Skip their 32-sample SIMD recurrence while retaining coefficient ramps.
+        // Accumulation banks are initialized by their first active group so the
+        // order of all nonzero resonator additions remains unchanged.
         alignas(32) float acc[2][kChunk][8];
+        bool bankInitialized[2] = {false, false};
 
         for (int i = 0; i < kStrings; i += 8) {
-            F8 x  = F8::load(&re[i]);
-            F8 y  = F8::load(&im[i]);
-            F8 c0 = F8::load(&cr[i]);
-            F8 s0 = F8::load(&ci[i]);
-            F8 d0 = F8::load(&drive[i]);
-            const F8 dc = F8::load(&stepCr[i]);
-            const F8 ds = F8::load(&stepCi[i]);
-            const F8 dd = F8::load(&stepDrive[i]);
-            auto& out = acc[(i >> 3) & 1];
-            const bool initializeBank = i < 16;
-
-            for (int k = 0; k < n; ++k) {
-                const F8 pos = F8::set(float(k + 1));
-                const F8 c = c0 + dc * pos;
-                const F8 s = s0 + ds * pos;
-                const F8 d = d0 + dd * pos;
-                // Resonator: nx = x*c - y*s + input*d ; y = x*s + y*c
-                const F8 nx = F8::fms(x, c, y * s) + F8::set(input[k]) * d;
-                y = F8::fma(x, s, y * c);
-                x = nx;
-                if (initializeBank)
-                    y.store(out[k]);
-                else
-                    (F8::load(out[k]) + y).store(out[k]);
+            const int bankIndex = (i >> 3) & 1;
+            bool groupActive = false;
+            for (int lane = 0; lane < 8; ++lane) {
+                const int index = i + lane;
+                if (index >= kStrings)
+                    break;
+                if (re[index] != 0.f || im[index] != 0.f ||
+                    drive[index] != 0.f || targetDrive[index] != 0.f) {
+                    groupActive = true;
+                    break;
+                }
             }
-            x.store(&re[i]);
-            y.store(&im[i]);
-            // Commit coefficient ramps
+
+            if (groupActive) {
+                F8 x  = F8::load(&re[i]);
+                F8 y  = F8::load(&im[i]);
+                F8 c0 = F8::load(&cr[i]);
+                F8 s0 = F8::load(&ci[i]);
+                F8 d0 = F8::load(&drive[i]);
+                const F8 dc = F8::load(&stepCr[i]);
+                const F8 ds = F8::load(&stepCi[i]);
+                const F8 dd = F8::load(&stepDrive[i]);
+                auto& out = acc[bankIndex];
+                const bool initializeBank = !bankInitialized[bankIndex];
+
+                for (int k = 0; k < n; ++k) {
+                    const F8 pos = F8::set(float(k + 1));
+                    const F8 c = c0 + dc * pos;
+                    const F8 s = s0 + ds * pos;
+                    const F8 d = d0 + dd * pos;
+                    // Resonator: nx = x*c - y*s + input*d ; y = x*s + y*c
+                    const F8 nx = F8::fms(x, c, y * s) + F8::set(input[k]) * d;
+                    y = F8::fma(x, s, y * c);
+                    x = nx;
+                    if (initializeBank)
+                        y.store(out[k]);
+                    else
+                        (F8::load(out[k]) + y).store(out[k]);
+                }
+                x.store(&re[i]);
+                y.store(&im[i]);
+                bankInitialized[bankIndex] = true;
+            }
+
+            // Advance coefficient ramps even for silent resonators. This keeps
+            // their latent state identical if a damper is lifted on a later block.
             for (int lane = 0; lane < 8; ++lane) {
                 const int index = i + lane;
                 if (index >= kStrings) break;
@@ -126,6 +148,14 @@ public:
                 ci[index]    += stepCi[index] * float(n);
                 drive[index] += stepDrive[index] * float(n);
             }
+        }
+
+        // A bank with no active strings contributes exact zeros to the mix.
+        for (int bank = 0; bank < 2; ++bank) {
+            if (bankInitialized[bank])
+                continue;
+            for (int k = 0; k < n; ++k)
+                F8::zero().store(acc[bank][k]);
         }
 
         for (int k = 0; k < n; ++k) {
