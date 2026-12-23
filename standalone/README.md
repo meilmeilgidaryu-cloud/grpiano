@@ -21,6 +21,8 @@ Audio output uses Windows waveOut at 48 kHz stereo. In the **AUDIO OUTPUT** row,
 
 Supported output buffers are 128, 256, 512 and 1024 frames. At 48 kHz, these represent approximately 2.67, 5.33, 10.67 and 21.33 ms per buffer. Smaller buffers reduce buffering latency but give the CPU and driver less time to complete each refill; 256 or 512 frames are good starting points. Three buffers remain queued, and the render worker requests MMCSS "Pro Audio" scheduling where Windows allows it. The selected output device (friendly name where possible) and buffer size are saved under `%LOCALAPPDATA%\\Fmvst Piano\\audio-settings.ini`, restored at the next launch, and recorded in `AudioDiagnostics.csv` and `AudioAutoTest.csv`. If a previously saved device is no longer present, startup falls back to the Windows default output.
 
+The command-line renderer self-test also checks the same MIDI note at 44.1, 48 and 96 kHz while rendering with all four selectable buffer sizes (128, 256, 512 and 1024 frames). At each sample rate it compares every stereo PCM16 sample against the 128-frame reference, so changing the host buffer boundary must not change the generated audio.
+
 This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support for the YMM register state. The standalone checks these features before creating the audio engine and displays an error rather than risking an illegal-instruction crash. The VST3 checks the same features during component initialization.
 
 ## Automatic diagnosis
