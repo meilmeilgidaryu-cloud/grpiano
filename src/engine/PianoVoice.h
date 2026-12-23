@@ -783,12 +783,46 @@ private:
     void compact() {
         const float seconds = float(double(t) / sr);
         const float common = PianoModel::envelope(measured, seconds);
+
+        // All oscillator pairs share one measured amplitude curve per harmonic.
+        // Resolve its time segment once, then reuse the exact interpolation result
+        // for the fundamental and any unison companion in this compaction pass.
+        std::array<float, PianoModel::partials()> partialAmplitudeAtTime;
+        const float* partialTimes = pianodata::kPartialTimes;
+        const int partialPointCount = PianoModel::partialPoints();
+        const bool beforeFirstPoint = seconds <= partialTimes[0];
+        const bool afterLastPoint = seconds >= partialTimes[partialPointCount - 1];
+        int partialLo = 0;
+        int partialHi = partialPointCount - 1;
+        float partialFraction = 0.f;
+        if (!beforeFirstPoint && !afterLastPoint) {
+            // Match PianoModel::curve(): upper_bound selects the right-hand
+            // segment at an exact interior knot, preserving bit-exact output.
+            const float* upper = std::upper_bound(
+                partialTimes, partialTimes + partialPointCount, seconds);
+            partialHi = std::clamp(
+                static_cast<int>(upper - partialTimes), 1, partialPointCount - 1);
+            partialLo = partialHi - 1;
+            const float span = std::max(
+                1e-6f, partialTimes[partialHi] - partialTimes[partialLo]);
+            partialFraction = std::clamp(
+                (seconds - partialTimes[partialLo]) / span, 0.f, 1.f);
+        }
+
+        for (int active = 0; active < activePartialCount; ++active) {
+            const int h = activePartialIndex[active];
+            const auto& curve = measured.partial[h].amplitude;
+            partialAmplitudeAtTime[h] = beforeFirstPoint ? curve[0]
+                : afterLastPoint ? curve[partialPointCount - 1]
+                : curve[partialLo] +
+                    (curve[partialHi] - curve[partialLo]) * partialFraction;
+        }
+
         int write = 0;
         for (int i = 0; i < count; ++i) {
             const int h = partialIndex[i];
             const float amplitude = (h >= 0)
-                ? PianoModel::partialAmplitude(measured, h, seconds) * common
-                    * masterGain * baseGain[i]
+                ? partialAmplitudeAtTime[h] * common * masterGain * baseGain[i]
                 : 0.f;
             if (amplitude < 2e-7f)
                 continue;
