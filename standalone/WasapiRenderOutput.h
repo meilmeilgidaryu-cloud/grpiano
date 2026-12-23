@@ -251,6 +251,41 @@ public:
     }
 
 private:
+    static bool isConvertibleFormat(const WAVEFORMATEX* candidate) {
+        if (candidate == nullptr || candidate->nChannels != 2)
+            return false;
+
+        bool integerPcm = candidate->wFormatTag == WAVE_FORMAT_PCM;
+        bool floatingPoint = candidate->wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
+        if (candidate->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+            if (candidate->cbSize <
+                sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
+                return false;
+            const auto* extended =
+                reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(candidate);
+            integerPcm = IsEqualGUID(
+                extended->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) != FALSE;
+            floatingPoint = IsEqualGUID(
+                extended->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) != FALSE;
+            if (!integerPcm && !floatingPoint)
+                return false;
+            if (extended->Samples.wValidBitsPerSample != candidate->wBitsPerSample)
+                return false;
+        }
+
+        if (floatingPoint)
+            return candidate->wBitsPerSample == 32 && candidate->nBlockAlign == 8;
+        if (!integerPcm ||
+            (candidate->wBitsPerSample != 16 &&
+             candidate->wBitsPerSample != 24 &&
+             candidate->wBitsPerSample != 32))
+            return false;
+
+        const WORD expectedBlockAlign =
+            static_cast<WORD>(2 * (candidate->wBitsPerSample / 8));
+        return candidate->nBlockAlign == expectedBlockAlign;
+    }
+
     HRESULT chooseFormat(UINT32 sampleRate) {
         formatStorage_ = {};
         format_ = nullptr;
@@ -317,7 +352,7 @@ private:
                 return result;
             HRESULT selected = AUDCLNT_E_UNSUPPORTED_FORMAT;
             if (mix != nullptr && mix->nSamplesPerSec == sampleRate &&
-                mix->nChannels == 2 && mix->nBlockAlign != 0 &&
+                isConvertibleFormat(mix) &&
                 mix->cbSize <= sizeof(formatStorage_) - sizeof(WAVEFORMATEX)) {
                 selected = tryExact(mix);
             }

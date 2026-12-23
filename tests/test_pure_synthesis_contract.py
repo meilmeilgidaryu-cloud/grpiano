@@ -282,6 +282,19 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("Could not create Windows audio worker event", source)
         self.assertIn("WAVE_FORMAT_PCM", backend)
 
+    def test_wasapi_mix_format_fallback_rejects_unconvertible_endpoint_formats(self):
+        backend = (ROOT / "standalone/WasapiRenderOutput.h").read_text(encoding="utf-8")
+        self.assertIn("static bool isConvertibleFormat(const WAVEFORMATEX* candidate)", backend)
+        self.assertIn("candidate->wFormatTag == WAVE_FORMAT_PCM", backend)
+        self.assertIn("candidate->wFormatTag == WAVE_FORMAT_IEEE_FLOAT", backend)
+        self.assertIn("KSDATAFORMAT_SUBTYPE_PCM", backend)
+        self.assertIn("KSDATAFORMAT_SUBTYPE_IEEE_FLOAT", backend)
+        self.assertIn("candidate->wBitsPerSample != 16", backend)
+        self.assertIn("candidate->wBitsPerSample != 24", backend)
+        self.assertIn("candidate->wBitsPerSample != 32", backend)
+        self.assertIn("candidate->nBlockAlign == 8", backend)
+        self.assertIn("isConvertibleFormat(mix)", backend)
+
     def test_wasapi_render_worker_exits_after_repeated_missing_device_events(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
         begin = source.index("void wasapiRenderWorker()")
