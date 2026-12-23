@@ -190,14 +190,27 @@ private:
         }
         void put(float x) {
             if (buf.empty()) return;
+            const int size = static_cast<int>(buf.size());
             buf[static_cast<size_t>(pos)] = x;
-            pos = (pos + 1) % static_cast<int>(buf.size());
+            // pos is maintained in [0, size): a single wrap branch is enough
+            // and avoids an integer modulo in the per-sample feedback path.
+            if (++pos == size)
+                pos = 0;
         }
         float ago(int n) const {
             if (buf.empty()) return 0.f;
             const int size = static_cast<int>(buf.size());
-            const int offset = ((n % size) + size) % size;
-            const int index = (pos - offset - 1 + size) % size;
+            // Reverb taps are normally already in [0, size). Keep the
+            // general modulo fallback for defensive out-of-range callers.
+            int offset = n;
+            if (offset < 0 || offset >= size) {
+                offset %= size;
+                if (offset < 0)
+                    offset += size;
+            }
+            int index = pos - offset - 1;
+            if (index < 0)
+                index += size;
             return buf[static_cast<size_t>(index)];
         }
     };
