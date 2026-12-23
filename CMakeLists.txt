@@ -51,7 +51,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   target_compile_definitions(fmvst_standalone PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
-  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 avrt)
+  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 avrt ole32 uuid)
   target_compile_options(fmvst_standalone PRIVATE ${FMVST_SIMD_FLAGS})
   if(MSVC)
     set_property(TARGET fmvst_standalone PROPERTY

@@ -8,6 +8,7 @@
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "WasapiLoopbackCapture.h"
 
 #include <algorithm>
 #include <array>
@@ -451,13 +452,27 @@ private:
             case WM_TIMER:
                 if (audioError.load() != MMSYSERR_NOERROR) {
                     setStatus(L"Audio output stopped. Close and reopen the app.");
-                } else if (automaticDiagnosticFinished.exchange(false, std::memory_order_acq_rel)) {
+                } else if (automaticDiagnosticWaitingForLoopback &&
+                           (wasapiLoopback.ready() || wasapiLoopback.finished())) {
+                    automaticDiagnosticWaitingForLoopback = false;
+                    automaticDiagnosticBlockIndex = 0;
+                    automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
+                    automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
+                    automaticDiagnosticActive.store(true, std::memory_order_release);
+                    setStatus(wasapiLoopback.ready()
+                        ? L"Automatic diagnosis running: endpoint loopback active"
+                        : L"Endpoint loopback unavailable; capturing pre-output PCM only");
+                } else if (automaticDiagnosticFinished.load(std::memory_order_acquire) &&
+                           wasapiLoopback.finished()) {
+                    automaticDiagnosticFinished.store(false, std::memory_order_release);
                     const bool saved = writeAutomaticDiagnosticFiles();
                     if (diagnosticButton != nullptr)
                         EnableWindow(diagnosticButton, TRUE);
-                    setStatus(saved
-                        ? L"Automatic diagnosis saved beside the executable (pre-output PCM)"
-                        : L"Automatic diagnosis file save failed");
+                    setStatus(saved && automaticDiagnosticLoopbackSaved
+                        ? L"Automatic diagnosis saved: pre-output and endpoint loopback WAV"
+                        : saved
+                            ? L"Pre-output diagnosis saved; endpoint loopback unavailable"
+                            : L"Automatic diagnosis file save failed");
                 } else if (audioPrimed.exchange(false)) {
                     setStatus(L"Audio ready  |  Windows waveOut 48 kHz stereo");
                 }
@@ -974,10 +989,17 @@ private:
         automaticDiagnosticBlockIndex = 0;
         automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
         automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
+        automaticDiagnosticLoopbackSaved = false;
         if (diagnosticButton != nullptr)
             EnableWindow(diagnosticButton, FALSE);
-        automaticDiagnosticActive.store(true, std::memory_order_release);
-        setStatus(L"Automatic diagnosis running: low, mid, high, chords and release tails");
+        automaticDiagnosticWaitingForLoopback = true;
+        if (!wasapiLoopback.start(13.0)) {
+            automaticDiagnosticWaitingForLoopback = false;
+            automaticDiagnosticActive.store(true, std::memory_order_release);
+            setStatus(L"WASAPI loopback start failed; capturing pre-output PCM only");
+        } else {
+            setStatus(L"Starting default Windows render-endpoint loopback capture...");
+        }
     }
 
     std::filesystem::path executableDirectory() const {
@@ -989,6 +1011,55 @@ private:
         std::error_code error;
         const auto current = std::filesystem::current_path(error);
         return error ? std::filesystem::path(L".") : current;
+    }
+
+    bool writeEndpointLoopbackWaveFile(const std::filesystem::path& path) {
+        if (!wasapiLoopback.succeeded())
+            return false;
+        const auto& format = wasapiLoopback.waveFormatBytes();
+        const auto& data = wasapiLoopback.capturedBytes();
+        if (format.size() < sizeof(WAVEFORMATEX) || data.empty() ||
+            format.size() > 512 || data.size() > 0xffffffffu)
+            return false;
+
+        const std::uint32_t formatBytes = static_cast<std::uint32_t>(format.size());
+        const std::uint32_t dataBytes = static_cast<std::uint32_t>(data.size());
+        const std::uint32_t formatPadding = formatBytes & 1u;
+        const std::uint32_t dataPadding = dataBytes & 1u;
+        const std::uint64_t riffSize = 4ull + 8ull + formatBytes + formatPadding
+                                     + 8ull + dataBytes + dataPadding;
+        if (riffSize > 0xffffffffull)
+            return false;
+
+        std::ofstream wav(path, std::ios::binary | std::ios::out | std::ios::trunc);
+        if (!wav)
+            return false;
+        const auto writeU32 = [&wav](std::uint32_t value) {
+            const char b[4] = {
+                static_cast<char>(value & 0xffu),
+                static_cast<char>((value >> 8) & 0xffu),
+                static_cast<char>((value >> 16) & 0xffu),
+                static_cast<char>((value >> 24) & 0xffu)
+            };
+            wav.write(b, sizeof(b));
+        };
+
+        wav.write("RIFF", 4);
+        writeU32(static_cast<std::uint32_t>(riffSize));
+        wav.write("WAVEfmt ", 8);
+        writeU32(formatBytes);
+        wav.write(reinterpret_cast<const char*>(format.data()),
+                  static_cast<std::streamsize>(format.size()));
+        if (formatPadding)
+            wav.put('\0');
+        wav.write("data", 4);
+        writeU32(dataBytes);
+        wav.write(reinterpret_cast<const char*>(data.data()),
+                  static_cast<std::streamsize>(data.size()));
+        if (dataPadding)
+            wav.put('\0');
+        wav.flush();
+        return wav.good();
     }
 
     bool writeAutomaticDiagnosticFiles() {
@@ -1053,9 +1124,39 @@ private:
             << double(frames) / kAudioRate << ",seconds,\n";
         csv << "channels,2,count,stereo\n";
         csv << "format,PCM16,encoding,\n";
-        csv << "capture_point,pre_waveOutWrite,stage,"
-               "after renderer PCM conversion and before Windows audio output submission\n";
-        csv << "wav_file,AudioRenderCapture_PreOutput.wav,file,\n\n";
+        csv << "pre_output_capture_point,pre_waveOutWrite,stage,"
+               "PCM after renderer conversion before Windows audio output submission\n";
+        csv << "pre_output_wav_file,AudioRenderCapture_PreOutput.wav,file,\n";
+        const auto& endpointFormatBytes = wasapiLoopback.waveFormatBytes();
+        WAVEFORMATEX endpointFormat {};
+        const bool hasEndpointFormat = endpointFormatBytes.size() >= sizeof(WAVEFORMATEX);
+        if (hasEndpointFormat)
+            std::memcpy(&endpointFormat, endpointFormatBytes.data(), sizeof(endpointFormat));
+        csv << "wasapi_loopback_status,"
+            << (automaticDiagnosticLoopbackSaved ? "success" : "unavailable")
+            << ",state,shared-mode default render endpoint mix\n";
+        csv << "wasapi_loopback_hresult," << static_cast<long>(wasapiLoopback.result())
+            << ",HRESULT,zero indicates success\n";
+        csv << "wasapi_endpoint_sample_rate_hz,"
+            << (hasEndpointFormat ? endpointFormat.nSamplesPerSec : 0)
+            << ",Hz,device mix format\n";
+        csv << "wasapi_endpoint_channels,"
+            << (hasEndpointFormat ? endpointFormat.nChannels : 0)
+            << ",count,device mix format\n";
+        csv << "wasapi_endpoint_bits_per_sample,"
+            << (hasEndpointFormat ? endpointFormat.wBitsPerSample : 0)
+            << ",bits,device mix format\n";
+        csv << "wasapi_loopback_captured_frames," << wasapiLoopback.capturedFrames()
+            << ",frames,\n";
+        csv << "wasapi_loopback_duration_seconds," << std::fixed << std::setprecision(6)
+            << (hasEndpointFormat && endpointFormat.nSamplesPerSec != 0
+                ? double(wasapiLoopback.capturedFrames()) / endpointFormat.nSamplesPerSec : 0.0)
+            << ",seconds,capture starts shortly before the automated sequence\n";
+        csv << "wasapi_loopback_capture_point,shared_audio_engine_mix,stage,"
+               "default render endpoint loopback before physical DAC and analog output\n";
+        csv << "wasapi_loopback_wav_file,"
+            << (automaticDiagnosticLoopbackSaved ? "AudioEndpointLoopback.wav" : "unavailable")
+            << ",file,\n";
         csv << "sequence_block,time_seconds,action,notes\n";
         csv << "0,0.000000,note_on,low register chord: MIDI 33 36 40\n";
         csv << "45,0.480000,note_off,low register chord release\n";
@@ -1369,6 +1470,9 @@ private:
     }
 
     void stopAudio() {
+        automaticDiagnosticActive.store(false, std::memory_order_release);
+        automaticDiagnosticWaitingForLoopback = false;
+        wasapiLoopback.stop();
         audioRunning.store(false, std::memory_order_release);
         audioPrimed.store(false, std::memory_order_release);
 
@@ -1886,8 +1990,11 @@ private:
     std::atomic<int> minimumQueuedBufferCount {kAudioBufferCount};
     std::mutex waveOutMutex;
     std::thread audioWorker;
+    win::WasapiLoopbackCapture wasapiLoopback;
     std::vector<short> automaticDiagnosticPcm;
     std::atomic<bool> automaticDiagnosticActive {false};
+    bool automaticDiagnosticWaitingForLoopback = false;
+    bool automaticDiagnosticLoopbackSaved = false;
     std::atomic<bool> automaticDiagnosticFinished {false};
     std::atomic<std::uint32_t> automaticDiagnosticCapturedFrames {0};
     std::uint32_t automaticDiagnosticBlockIndex = 0; // audio-worker owned while capture is active
