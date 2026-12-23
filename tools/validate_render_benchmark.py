@@ -8,7 +8,8 @@ import csv
 import math
 from pathlib import Path
 
-EXPECTED_VOICES = {1, 16, 32, 48, 64}
+LEGACY_VOICES = {1, 16, 32, 48, 64}
+POLYPHONY_128_VOICES = {1, 16, 32, 48, 64, 96, 128}
 EXPECTED_SAMPLE_RATE = 48_000
 EXPECTED_FRAMES = 512
 EXPECTED_BUDGET_MS = EXPECTED_FRAMES * 1000.0 / EXPECTED_SAMPLE_RATE
@@ -18,16 +19,20 @@ FLOAT_FIELDS = (
 )
 
 
-def validate(path: Path, require_64_voice_p99: bool = False) -> None:
+def validate(path: Path, require_64_voice_p99: bool = False,
+             require_128_voice_p99: bool = False) -> None:
     if not path.is_file():
         raise ValueError(f"benchmark file not found: {path}")
 
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))
 
-    if {int(row["voices"]) for row in rows} != EXPECTED_VOICES:
+    actual_voices = {int(row["voices"]) for row in rows}
+    if actual_voices not in (LEGACY_VOICES, POLYPHONY_128_VOICES):
         raise ValueError(
-            f"unexpected polyphony rows: {[row.get('voices') for row in rows]}"
+            "unexpected polyphony rows: "
+            f"received {sorted(actual_voices)}; expected "
+            f"{sorted(LEGACY_VOICES)} or {sorted(POLYPHONY_128_VOICES)}"
         )
 
     by_voice: dict[int, dict[str, str]] = {}
@@ -56,23 +61,30 @@ def validate(path: Path, require_64_voice_p99: bool = False) -> None:
         if int(row["peak_pcm16"]) <= 10 or int(row["checksum"]) == 0:
             raise ValueError(f"{voices} voices: renderer produced no meaningful PCM output")
 
-    if require_64_voice_p99:
-        row = by_voice[64]
+    def check_deadline(voices: int) -> None:
+        row = by_voice[voices]
         p95 = float(row["p95_ms"])
         p99 = float(row["p99_ms"])
         maximum = float(row["max_ms"])
         budget = float(row["buffer_budget_ms"])
         if p99 > budget:
             raise ValueError(
-                "64 voices: p99 render time "
+                f"{voices} voices: p99 render time "
                 f"{p99:.4f} ms exceeds {budget:.4f} ms block budget "
                 f"(p95={p95:.4f} ms, observed max={maximum:.4f} ms)"
             )
         print(
-            "64-voice p99 deadline gate passed: "
+            f"{voices}-voice p99 deadline gate passed: "
             f"p95={p95:.4f} ms, p99={p99:.4f} ms, "
             f"observed max={maximum:.4f} ms, budget={budget:.4f} ms."
         )
+
+    if require_64_voice_p99:
+        check_deadline(64)
+    if require_128_voice_p99:
+        if 128 not in by_voice:
+            raise ValueError("128-voice deadline gate requested but no 128-voice row exists")
+        check_deadline(128)
 
     print(f"Validated {len(rows)} renderer benchmark rows; budget={EXPECTED_BUDGET_MS:.3f} ms.")
 
@@ -85,9 +97,15 @@ def main() -> int:
         action="store_true",
         help="fail unless the 64-voice p99 render time fits within one audio block",
     )
+    parser.add_argument(
+        "--require-128-voice-p99",
+        action="store_true",
+        help="fail unless the 128-voice p99 render time fits within one audio block",
+    )
     args = parser.parse_args()
     try:
-        validate(args.csv, require_64_voice_p99=args.require_64_voice_p99)
+        validate(args.csv, require_64_voice_p99=args.require_64_voice_p99,
+                 require_128_voice_p99=args.require_128_voice_p99)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"benchmark validation failed: {error}\n")
     return 0

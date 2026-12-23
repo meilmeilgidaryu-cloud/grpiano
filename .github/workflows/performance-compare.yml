@@ -9,6 +9,7 @@ on:
       - 'tools/aggregate_render_benchmark.py'
       - 'tools/validate_render_benchmark.py'
       - 'src/engine/PianoVoice.h'
+      - 'src/engine/VoiceThreadPool.h'
       - 'src/engine/Sympathetic.h'
       - 'src/dsp/Effects.h'
       - 'src/dsp/Simd.h'
@@ -239,13 +240,17 @@ jobs:
           Get-Content ReleaseTailPerformanceComparison.csv
           Get-Content ReleaseTailPerformanceSummary.json
 
-      - name: Gate optimized 64-voice p99 deadlines
+      - name: Gate optimized 64/128-voice p99 deadlines
         shell: pwsh
         run: |
           python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv --require-64-voice-p99
           if ($LASTEXITCODE -ne 0) { throw 'Optimized 64-voice held-render p99 deadline gate failed.' }
           python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv --require-64-voice-p99
           if ($LASTEXITCODE -ne 0) { throw 'Optimized 64-voice release-tail p99 deadline gate failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv --require-128-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized 128-voice held-render p99 deadline gate failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv --require-128-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized 128-voice release-tail p99 deadline gate failed.' }
 
       - name: Upload same-runner performance comparison
         if: always()

@@ -9,17 +9,18 @@ import json
 import math
 from pathlib import Path
 
-EXPECTED_VOICES = {1, 16, 32, 48, 64}
+LEGACY_VOICES = {1, 16, 32, 48, 64}
+POLYPHONY_128_VOICES = {1, 16, 32, 48, 64, 96, 128}
 
 
 def read_rows(path: Path) -> dict[int, dict[str, str]]:
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))
     mapped = {int(row["voices"]): row for row in rows}
-    if set(mapped) != EXPECTED_VOICES:
+    if set(mapped) not in (LEGACY_VOICES, POLYPHONY_128_VOICES):
         raise ValueError(
-            f"{path}: expected voice counts {sorted(EXPECTED_VOICES)}, "
-            f"received {sorted(mapped)}"
+            f"{path}: expected voice counts {sorted(LEGACY_VOICES)} or "
+            f"{sorted(POLYPHONY_128_VOICES)}, received {sorted(mapped)}"
         )
     return mapped
 
@@ -40,6 +41,12 @@ def main() -> int:
 
     baseline = read_rows(args.baseline)
     optimized = read_rows(args.optimized)
+    compared_voices = set(baseline).intersection(optimized)
+    if not LEGACY_VOICES.issubset(compared_voices):
+        raise ValueError(
+            "baseline and optimized benchmark must share all legacy rows "
+            f"{sorted(LEGACY_VOICES)}; shared={sorted(compared_voices)}"
+        )
 
     columns = [
         "voices", "sample_rate_hz", "frames_per_block", "measured_blocks",
@@ -56,7 +63,7 @@ def main() -> int:
     mismatches: list[int] = []
     mean_changes: list[float] = []
 
-    for voices in sorted(EXPECTED_VOICES):
+    for voices in sorted(compared_voices):
         b = baseline[voices]
         o = optimized[voices]
 
@@ -122,7 +129,9 @@ def main() -> int:
     summary = {
         "baseline_csv": str(args.baseline),
         "optimized_csv": str(args.optimized),
-        "voice_counts": sorted(EXPECTED_VOICES),
+        "voice_counts": sorted(compared_voices),
+        "baseline_voice_counts": sorted(baseline),
+        "optimized_voice_counts": sorted(optimized),
         "sample_rate_hz": int(baseline[1]["sample_rate_hz"]),
         "frames_per_block": int(baseline[1]["frames_per_block"]),
         "measured_blocks_per_voice_count": int(baseline[1]["measured_blocks"]),

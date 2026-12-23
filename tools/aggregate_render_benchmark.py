@@ -11,7 +11,8 @@ import csv
 import statistics
 from pathlib import Path
 
-EXPECTED_VOICES = {1, 16, 32, 48, 64}
+LEGACY_VOICES = {1, 16, 32, 48, 64}
+POLYPHONY_128_VOICES = {1, 16, 32, 48, 64, 96, 128}
 CONFIG_KEYS = ("sample_rate_hz", "frames_per_block", "measured_blocks")
 
 
@@ -19,9 +20,10 @@ def read_rows(path: Path) -> dict[int, dict[str, str]]:
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))
     mapped = {int(row["voices"]): row for row in rows}
-    if len(mapped) != len(rows) or set(mapped) != EXPECTED_VOICES:
+    if len(mapped) != len(rows) or set(mapped) not in (LEGACY_VOICES, POLYPHONY_128_VOICES):
         raise ValueError(
-            f"{path}: expected unique voice counts {sorted(EXPECTED_VOICES)}, "
+            f"{path}: expected unique voice counts {sorted(LEGACY_VOICES)} or "
+            f"{sorted(POLYPHONY_128_VOICES)}, "
             f"received {sorted(mapped)}"
         )
     return mapped
@@ -45,7 +47,7 @@ def main() -> int:
     with args.output.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
-        for voices in sorted(EXPECTED_VOICES):
+        for voices in sorted(runs[0]):
             rows = [run[voices] for run in runs]
             for key in CONFIG_KEYS:
                 values = {row[key] for row in rows}
@@ -81,7 +83,7 @@ def main() -> int:
             })
 
     print(
-        f"Aggregated {len(runs)} runs across {len(EXPECTED_VOICES)} voice counts: "
+        f"Aggregated {len(runs)} runs across {len(runs[0])} voice counts: "
         f"{args.output}"
     )
     return 0

@@ -99,7 +99,7 @@ jobs:
             throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
           }
 
-      - name: Measure renderer CPU budget at 1 to 64 voices
+      - name: Measure renderer CPU budget at 1 to 128 voices
         shell: pwsh
         run: |
           # Three independent runs reduce sensitivity to one hosted-runner
@@ -131,6 +131,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw '64-voice held-render p99 deadline gate failed.' }
           python tools/validate_render_benchmark.py AudioReleaseTailBenchmark.csv --require-64-voice-p99
           if ($LASTEXITCODE -ne 0) { throw '64-voice release-tail p99 deadline gate failed.' }
+          python tools/validate_render_benchmark.py AudioRenderBenchmark.csv --require-128-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw '128-voice held-render p99 deadline gate failed.' }
+          python tools/validate_render_benchmark.py AudioReleaseTailBenchmark.csv --require-128-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw '128-voice release-tail p99 deadline gate failed.' }
 
       - name: Package standalone Windows app
         shell: pwsh
