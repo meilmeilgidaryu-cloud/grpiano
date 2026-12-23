@@ -86,8 +86,9 @@ public:
             stepCr[i] = stepCi[i] = stepDrive[i] = 0.f;
         }
 
-        // Two accumulation banks to reduce write contention
-        alignas(32) float acc[2][kChunk][8] = {};
+        // The first group in each accumulation bank writes all active
+        // samples before later groups add to them. No full 2 KiB clear needed.
+        alignas(32) float acc[2][kChunk][8];
 
         for (int i = 0; i < kStrings; i += 8) {
             F8 x  = F8::load(&re[i]);
@@ -99,6 +100,7 @@ public:
             const F8 ds = F8::load(&stepCi[i]);
             const F8 dd = F8::load(&stepDrive[i]);
             auto& out = acc[(i >> 3) & 1];
+            const bool initializeBank = i < 16;
 
             for (int k = 0; k < n; ++k) {
                 const F8 pos = F8::set(float(k + 1));
@@ -109,7 +111,10 @@ public:
                 const F8 nx = F8::fms(x, c, y * s) + F8::set(input[k]) * d;
                 y = F8::fma(x, s, y * c);
                 x = nx;
-                (F8::load(out[k]) + y).store(out[k]);
+                if (initializeBank)
+                    y.store(out[k]);
+                else
+                    (F8::load(out[k]) + y).store(out[k]);
             }
             x.store(&re[i]);
             y.store(&im[i]);
