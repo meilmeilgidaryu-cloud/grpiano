@@ -233,7 +233,7 @@ jobs:
             Runner = 'windows-2022'
             Architecture = 'x64'
             Configuration = 'Release'
-            SIMD = 'AVX2/FMA3 (compile-time target; runtime verification is separate)'
+            SIMD = 'AVX2/FMA3 compile-time target; runtime CPUID, OSXSAVE and XCR0 YMM-state guard enabled in Standalone and VST3'
             SampleRateHz = 48000
             Artifacts = @(
               'Fmvst-Piano-Standalone-Windows-x64.zip',

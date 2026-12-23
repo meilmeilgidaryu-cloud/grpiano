@@ -11,6 +11,7 @@
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "src/dsp/CpuFeatures.h"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +56,9 @@ public:
     }
 
     tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
+        if (!detectCpuRuntimeFeatures().supportsAvx2Fma3())
+            return kResultFalse;
+
         const auto result = SingleComponentEffect::initialize(context);
         if (result != kResultOk)
             return result;

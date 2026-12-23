@@ -19,6 +19,8 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 
 Audio output uses the Windows waveOut device at 48 kHz stereo. The standalone uses a dedicated render worker and requests MMCSS "Pro Audio" scheduling where Windows allows it. Select the desired output device as the Windows default before launching the app.
 
+This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support for the YMM register state. The standalone checks these features before creating the audio engine and displays an error rather than risking an illegal-instruction crash. The VST3 checks the same features during component initialization.
+
 ## Automatic diagnosis
 
 1. Set the Windows default output device before launching the standalone.

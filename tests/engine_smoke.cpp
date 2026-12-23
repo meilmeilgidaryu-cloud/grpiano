@@ -1,5 +1,6 @@
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "src/dsp/CpuFeatures.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,9 @@ bool finiteBuffer(const float* values, int count) {
 
 int main() {
     using namespace fmvst;
+    const auto cpu = detectCpuRuntimeFeatures();
+    check(cpu.supportsAvx2Fma3(),
+          "Windows Release runner exposes AVX2, FMA3, OSXSAVE and enabled XCR0 YMM state");
     check(PianoModel::keys() == 88, "Meta Piano data contains all 88 keys");
     check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
     check(PianoModel::partials() == 128, "Meta Piano data contains 128 measured partial slots");

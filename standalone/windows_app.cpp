@@ -8,6 +8,7 @@
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "src/dsp/CpuFeatures.h"
 #include "WasapiLoopbackCapture.h"
 
 #include <algorithm>
@@ -1442,6 +1443,15 @@ private:
             csv << name << ',' << value << ',' << unit << ',' << notes << '\n';
         };
 
+        const CpuRuntimeFeatures cpu = detectCpuRuntimeFeatures();
+        metric("cpu_avx2_available", cpu.avx2 ? 1.0 : 0.0, "bool");
+        metric("cpu_fma3_available", cpu.fma3 ? 1.0 : 0.0, "bool");
+        metric("cpu_osxsave_available", cpu.osxsave ? 1.0 : 0.0, "bool");
+        metric("cpu_xcr0_avx_state_enabled", cpu.avxStateEnabled ? 1.0 : 0.0, "bool");
+        metric("cpu_avx2_fma3_runtime_ready", cpu.supportsAvx2Fma3() ? 1.0 : 0.0, "bool");
+        csv << "cpu_brand," << (cpu.brand[0] != '\0' ? cpu.brand : "unknown")
+            << ",text,CPUID brand string\\n";
+
         const double bufferPeriodMs =
             1000.0 * double(kAudioFrames) / double(kAudioRate);
         metric("sample_rate_hz", kAudioRate, "Hz");
@@ -2057,6 +2067,22 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+    const CpuRuntimeFeatures cpu = detectCpuRuntimeFeatures();
+    if (!cpu.supportsAvx2Fma3()) {
+        const bool automated = wcsstr(GetCommandLineW(), L"--benchmark") != nullptr
+                            || wcsstr(GetCommandLineW(), L"--self-test") != nullptr;
+        if (!automated) {
+            MessageBoxW(nullptr,
+                L"This Fmvst Piano build requires a CPU with AVX2 and FMA3, "
+                L"plus Windows OS support for the AVX YMM register state. "
+                L"The current processor/OS configuration does not meet this requirement.",
+                L"Fmvst Piano - CPU feature check failed",
+                MB_OK | MB_ICONERROR);
+        }
+        OutputDebugStringW(L"Fmvst Piano: AVX2/FMA3 runtime check failed.\\n");
+        return 5;
+    }
+
     if (wcsstr(GetCommandLineW(), L"--benchmark") != nullptr)
         return App::runRenderBenchmark() && App::runReleaseTailBenchmark() ? 0 : 4;
     if (wcsstr(GetCommandLineW(), L"--self-test") != nullptr)
