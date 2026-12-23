@@ -1361,6 +1361,10 @@ private:
     }
 
     void startAudio() {
+        wasapiError.store(E_PENDING, std::memory_order_release);
+        wasapiActualBufferFrames.store(0, std::memory_order_relaxed);
+        wasapiFormatBits.store(0, std::memory_order_relaxed);
+        wasapiFormatFloat.store(false, std::memory_order_relaxed);
         if (audioBackend == kAudioBackendWasapiShared ||
             audioBackend == kAudioBackendWasapiExclusive) {
             startWasapiAudio();
