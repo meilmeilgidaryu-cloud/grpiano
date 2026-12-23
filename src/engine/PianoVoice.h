@@ -259,8 +259,8 @@ public:
         // The k < n loop below writes every element consumed by this render
         // call. Do not clear these stack buffers before filling them.
         float partialEnvelope[kChunk][PianoModel::partials()];
-        float noiseEnvelope[PianoModel::noiseBands()][kChunk];
-        float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
+        float noiseEnvelope[kChunk][PianoModel::noiseBands()];
+        float noisePanEnvelope[kChunk][PianoModel::noiseBands()];
         float noteEnvelope[kChunk];
         // Damper state is unused until the note is released. Avoid copying the
         // 128-float partial state for the common held-note render path.
@@ -321,9 +321,9 @@ public:
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
-                noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
+                noiseEnvelope[k][b] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain * damperGain;
-                noisePanEnvelope[b][k] = std::clamp(
+                noisePanEnvelope[k][b] = std::clamp(
                     interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
                     -0.85f, 0.85f);
             }
@@ -403,8 +403,8 @@ public:
                 z.x1 = input;
                 z.y2 = z.y1;
                 z.y1 = y;
-                const float noise = y * noiseEnvelope[b][k];
-                const float pan = noisePanEnvelope[b][k];
+                const float noise = y * noiseEnvelope[k][b];
+                const float pan = noisePanEnvelope[k][b];
                 const float panNorm = 1.f / std::sqrt(1.f + pan * pan);
                 l += noise * (1.f - pan) * panNorm;
                 r += noise * (1.f + pan) * panNorm;
