@@ -177,8 +177,9 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("case WM_SIZE:", source)
         self.assertIn("void layoutControls()", source)
         self.assertIn("GetClientRect(hwnd, &client)", source)
-        self.assertIn("SetWindowPos(audioDeviceCombo", source)
-        self.assertIn("SetWindowPos(slider.track", source)
+        self.assertIn("place(audioDeviceCombo", source)
+        self.assertIn("place(slider.track", source)
+        self.assertIn("rebuildKeyboardGeometry(client)", source)
 
     def test_silent_sympathetic_groups_keep_ramps_but_skip_sample_recurrence(self):
         source = (ROOT / "src/engine/Sympathetic.h").read_text(encoding="utf-8")
@@ -333,6 +334,29 @@ class PureSynthesisContractTests(unittest.TestCase):
                             self.assertLess(position, ring_frames)
                             self.assertGreaterEqual(int(position), 0)
                             self.assertLess(int(position), ring_frames)
+
+    def test_standalone_uses_a_fixed_800x600_three_page_interface(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX", source)
+        self.assertIn("CW_USEDEFAULT, CW_USEDEFAULT, 800, 600", source)
+        self.assertIn("enum class UiPage : int { Play = 0, Audio = 1, Diagnostics = 2 }", source)
+        self.assertIn("bool handleNavigationClick(int x, int y)", source)
+        self.assertIn("currentPage == UiPage::Play", source)
+        self.assertIn("currentPage == UiPage::Audio", source)
+        self.assertIn("currentPage == UiPage::Diagnostics", source)
+        self.assertIn("drawText(dc, L\"Shape your piano\"", source)
+        self.assertIn("drawText(dc, L\"Play & pedal\"", source)
+        self.assertIn("drawText(dc, L\"Capture a complete performance report\"", source)
+
+    def test_virtual_keyboard_geometry_is_cached_and_reused(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("void rebuildKeyboardGeometry(const RECT& client)", source)
+        self.assertIn("std::array<RECT, 128> keyboardKeyRects", source)
+        self.assertIn("keyboardKeyRects[static_cast<size_t>(note)]", source)
+        self.assertNotIn("RECT noteRect(int note", source)
+        self.assertIn("uiKeyWhiteBrush", source)
+        self.assertIn("uiKeyBlackBrush", source)
+        self.assertIn("uiKeyActiveBrush", source)
 
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(

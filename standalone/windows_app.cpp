@@ -448,6 +448,14 @@ public:
             DeleteObject(uiCardBrush);
         if (uiRaisedBrush != nullptr)
             DeleteObject(uiRaisedBrush);
+        if (uiKeyWhiteBrush != nullptr)
+            DeleteObject(uiKeyWhiteBrush);
+        if (uiKeyBlackBrush != nullptr)
+            DeleteObject(uiKeyBlackBrush);
+        if (uiKeyActiveBrush != nullptr)
+            DeleteObject(uiKeyActiveBrush);
+        if (uiKeyBorderPen != nullptr)
+            DeleteObject(uiKeyBorderPen);
         if (uiBorderPen != nullptr)
             DeleteObject(uiBorderPen);
         if (uiAccentPen != nullptr)
@@ -652,6 +660,10 @@ private:
         uiControlBrush = CreateSolidBrush(RGB(28, 39, 54));
         uiCardBrush = CreateSolidBrush(RGB(19, 28, 41));
         uiRaisedBrush = CreateSolidBrush(RGB(25, 37, 52));
+        uiKeyWhiteBrush = CreateSolidBrush(RGB(230, 237, 246));
+        uiKeyBlackBrush = CreateSolidBrush(RGB(24, 32, 44));
+        uiKeyActiveBrush = CreateSolidBrush(RGB(75, 211, 190));
+        uiKeyBorderPen = CreatePen(PS_SOLID, 1, RGB(115, 134, 157));
         uiBorderPen = CreatePen(PS_SOLID, 1, RGB(47, 63, 82));
         uiAccentPen = CreatePen(PS_SOLID, 2, RGB(75, 211, 190));
         uiFont = CreateFontW(-15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
@@ -2822,9 +2834,13 @@ private:
         // Double-buffer the 800 x 600 canvas to keep the custom panels and
         // keyboard visually stable while notes are pressed rapidly.
         HDC dc = CreateCompatibleDC(target);
-        HBITMAP bitmap = CreateCompatibleBitmap(target,
-            std::max(1L, client.right), std::max(1L, client.bottom));
-        HGDIOBJ oldBitmap = bitmap != nullptr ? SelectObject(dc, bitmap) : nullptr;
+        const bool buffered = dc != nullptr;
+        HBITMAP bitmap = buffered ? CreateCompatibleBitmap(target,
+            std::max(1L, client.right), std::max(1L, client.bottom)) : nullptr;
+        const bool useBuffer = buffered && bitmap != nullptr;
+        HGDIOBJ oldBitmap = useBuffer ? SelectObject(dc, bitmap) : nullptr;
+        if (!useBuffer)
+            dc = target;
         FillRect(dc, &client, uiBackgroundBrush);
 
         const int width = client.right;
@@ -2964,14 +2980,12 @@ private:
             RGB(132, 154, 180), uiSmallFont);
         drawPianoKeyboard(dc, client);
 
-        if (bitmap != nullptr && oldBitmap != nullptr) {
+        if (useBuffer) {
             BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
             SelectObject(dc, oldBitmap);
             DeleteObject(bitmap);
-        } else {
-            BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+            DeleteDC(dc);
         }
-        DeleteDC(dc);
         EndPaint(hwnd, &ps);
     }
 
@@ -2982,99 +2996,94 @@ private:
                pitchClass == 11;
     }
 
-    int whiteKeyCount() const {
-        int count = 0;
+    RECT keyboardArea(const RECT& client) const {
+        if (cachedKeyboardClientWidth == client.right &&
+            cachedKeyboardClientHeight == client.bottom &&
+            cachedKeyboardArea.right > cachedKeyboardArea.left)
+            return cachedKeyboardArea;
+        const LONG bottom = client.bottom - 27;
+        return RECT{20, bottom - 114, client.right - 20, bottom};
+    }
+
+    void rebuildKeyboardGeometry(const RECT& client) {
+        const LONG bottom = client.bottom - 27;
+        cachedKeyboardArea = RECT{20, bottom - 114, client.right - 20, bottom};
+        cachedKeyboardClientWidth = client.right;
+        cachedKeyboardClientHeight = client.bottom;
+        keyboardKeyRects.fill(RECT{});
+
+        int totalWhiteKeys = 0;
         for (int note = 21; note <= 108; ++note)
             if (isWhiteKey(note))
-                ++count;
-        return count;
-    }
+                ++totalWhiteKeys;
+        if (totalWhiteKeys == 0)
+            return;
 
-    RECT keyboardArea(const RECT& client) const {
-        const LONG bottom = client.bottom - 16;
-        return RECT{24, bottom - 140, client.right - 24, bottom};
-    }
-
-    RECT noteRect(int note, const RECT& keyboard) const {
-        const int totalWhite = whiteKeyCount();
-        const double whiteWidth = static_cast<double>(keyboard.right - keyboard.left) / totalWhite;
+        const double whiteWidth =
+            static_cast<double>(cachedKeyboardArea.right - cachedKeyboardArea.left) /
+            static_cast<double>(totalWhiteKeys);
         int whiteBefore = 0;
-        if (isWhiteKey(note)) {
-            for (int n = 21; n < note; ++n)
-                if (isWhiteKey(n))
-                    ++whiteBefore;
-            const LONG left = keyboard.left + static_cast<LONG>(whiteBefore * whiteWidth);
-            const LONG right = keyboard.left + static_cast<LONG>((whiteBefore + 1) * whiteWidth);
-            return RECT{left, keyboard.top, right, keyboard.bottom};
-        }
-
-        for (int n = 21; n < note; ++n)
-            if (isWhiteKey(n))
+        for (int note = 21; note <= 108; ++note) {
+            RECT rect {};
+            if (isWhiteKey(note)) {
+                const LONG left = cachedKeyboardArea.left +
+                    static_cast<LONG>(whiteBefore * whiteWidth);
+                const LONG right = cachedKeyboardArea.left +
+                    static_cast<LONG>((whiteBefore + 1) * whiteWidth);
+                rect = RECT{left, cachedKeyboardArea.top, right, cachedKeyboardArea.bottom};
                 ++whiteBefore;
-        const double center = keyboard.left + (whiteBefore - 0.02) * whiteWidth;
-        const LONG width = static_cast<LONG>(whiteWidth * 0.62);
-        const LONG left = static_cast<LONG>(center - width * 0.5);
-        const LONG right = left + width;
-        return RECT{left, keyboard.top, right, keyboard.top +
-                    static_cast<LONG>((keyboard.bottom - keyboard.top) * 0.62)};
+            } else {
+                const double center = cachedKeyboardArea.left +
+                    (whiteBefore - 0.02) * whiteWidth;
+                const LONG keyWidth = static_cast<LONG>(whiteWidth * 0.62);
+                const LONG left = static_cast<LONG>(center - keyWidth * 0.5);
+                rect = RECT{left, cachedKeyboardArea.top, left + keyWidth,
+                    cachedKeyboardArea.top +
+                    static_cast<LONG>((cachedKeyboardArea.bottom - cachedKeyboardArea.top) * 0.62)};
+            }
+            keyboardKeyRects[static_cast<size_t>(note)] = rect;
+        }
     }
 
     void drawPianoKeyboard(HDC dc, const RECT& client) {
         const RECT keyboard = keyboardArea(client);
-        HBRUSH whiteBrush = CreateSolidBrush(RGB(242, 243, 245));
-        HBRUSH blackBrush = CreateSolidBrush(RGB(30, 33, 39));
-        HBRUSH activeBrush = CreateSolidBrush(RGB(120, 176, 225));
-        HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(110, 119, 130));
-        HGDIOBJ oldPen = SelectObject(dc, borderPen);
+        HGDIOBJ oldPen = SelectObject(dc, uiKeyBorderPen);
 
+        // Cached note rectangles remove repeated 88-key scans from every
+        // paint and mouse hit-test. White keys are painted before black keys.
         for (int note = 21; note <= 108; ++note) {
             if (!isWhiteKey(note))
                 continue;
-            const RECT rect = noteRect(note, keyboard);
-            FillRect(dc, &rect, computerHeldNotes[static_cast<size_t>(note)] ||
-                mouseHeldNote == note ? activeBrush : whiteBrush);
+            const RECT& rect = keyboardKeyRects[static_cast<size_t>(note)];
+            if (rect.right <= rect.left)
+                continue;
+            const bool active = computerHeldNotes[static_cast<size_t>(note)] ||
+                                mouseHeldNote == note;
+            FillRect(dc, &rect, active ? uiKeyActiveBrush : uiKeyWhiteBrush);
             Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
         }
         for (int note = 21; note <= 108; ++note) {
             if (isWhiteKey(note))
                 continue;
-            const RECT rect = noteRect(note, keyboard);
-            FillRect(dc, &rect, computerHeldNotes[static_cast<size_t>(note)] ||
-                mouseHeldNote == note ? activeBrush : blackBrush);
-            Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
-        }
-
-        SelectObject(dc, oldPen);
-        DeleteObject(borderPen);
-        DeleteObject(whiteBrush);
-        DeleteObject(blackBrush);
-        DeleteObject(activeBrush);
-
-        SetTextColor(dc, RGB(167, 178, 192));
-        RECT label {keyboard.left, keyboard.bottom + 7, keyboard.right, keyboard.bottom + 28};
-        DrawTextW(dc, L"A0                                              C4                                               C8",
-                  -1, &label, DT_LEFT | DT_SINGLELINE);
-    }
-
-    int hitTestPiano(int x, int y) const {
-        RECT client {};
-        GetClientRect(hwnd, &client);
-        const RECT keyboard = keyboardArea(client);
+            const RECT& rect = keyboardKe    int hitTestPiano(int x, int y) const {
+        const RECT keyboard = keyboardArea(RECT{0, 0,
+            cachedKeyboardClientWidth, cachedKeyboardClientHeight});
         if (x < keyboard.left || x >= keyboard.right ||
             y < keyboard.top || y >= keyboard.bottom)
             return -1;
 
+        // Black keys sit above white keys and therefore get hit-tested first.
         for (int note = 21; note <= 108; ++note) {
             if (isWhiteKey(note))
                 continue;
-            const RECT rect = noteRect(note, keyboard);
+            const RECT& rect = keyboardKeyRects[static_cast<size_t>(note)];
             if (PtInRect(&rect, POINT{x, y}))
                 return note;
         }
         for (int note = 21; note <= 108; ++note) {
             if (!isWhiteKey(note))
                 continue;
-            const RECT rect = noteRect(note, keyboard);
+            const RECT& rect = keyboardKeyRects[static_cast<size_t>(note)];
             if (PtInRect(&rect, POINT{x, y}))
                 return note;
         }
@@ -3415,9 +3424,17 @@ private:
     HBRUSH uiControlBrush = nullptr;
     HBRUSH uiCardBrush = nullptr;
     HBRUSH uiRaisedBrush = nullptr;
+    HBRUSH uiKeyWhiteBrush = nullptr;
+    HBRUSH uiKeyBlackBrush = nullptr;
+    HBRUSH uiKeyActiveBrush = nullptr;
+    HPEN uiKeyBorderPen = nullptr;
     HPEN uiBorderPen = nullptr;
     HPEN uiAccentPen = nullptr;
     UiPage currentPage = UiPage::Play;
+    std::array<RECT, 128> keyboardKeyRects {};
+    RECT cachedKeyboardArea {};
+    int cachedKeyboardClientWidth = 0;
+    int cachedKeyboardClientHeight = 0;
     HWND sustainTrack = nullptr;
     HWND sustainLabel = nullptr;
     HWND sustainValueLabel = nullptr;
