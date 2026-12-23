@@ -588,9 +588,11 @@ private:
         gr[i] = 1.f + balance;
     }
 
-    // Degree-23/22 Taylor sin/cos on a reduced [0, pi/2] interval.
-    // This avoids a libm call pair for every active partial at each 32-frame
-    // update. Frequencies outside [0, pi) retain the reference libm path.
+    // Degree-15/14 Taylor sin/cos on a reduced [0, pi/2] interval.
+    // The maximum truncation error on this interval is below 7e-11, while
+    // removing four Horner stages from each polynomial shortens every active
+    // oscillator's 32-frame frequency update. Frequencies outside [0, pi)
+    // retain the reference libm path.
     static void fastSinCos(double angle, double& sine, double& cosine) {
         constexpr double pi = 3.14159265358979323846264338327950288;
         constexpr double halfPi = 1.57079632679489661923132169163975144;
@@ -608,11 +610,7 @@ private:
         }
         const double x2 = x * x;
 
-        double sinPolynomial = -1.0 / 25852016738884976640000.0;
-        sinPolynomial = sinPolynomial * x2 + 1.0 / 51090942171709440000.0;
-        sinPolynomial = sinPolynomial * x2 - 1.0 / 121645100408832000.0;
-        sinPolynomial = sinPolynomial * x2 + 1.0 / 355687428096000.0;
-        sinPolynomial = sinPolynomial * x2 - 1.0 / 1307674368000.0;
+        double sinPolynomial = -1.0 / 1307674368000.0;
         sinPolynomial = sinPolynomial * x2 + 1.0 / 6227020800.0;
         sinPolynomial = sinPolynomial * x2 - 1.0 / 39916800.0;
         sinPolynomial = sinPolynomial * x2 + 1.0 / 362880.0;
@@ -621,11 +619,7 @@ private:
         sinPolynomial = sinPolynomial * x2 - 1.0 / 6.0;
         sinPolynomial = sinPolynomial * x2 + 1.0;
 
-        double cosPolynomial = -1.0 / 1124000727777607680000.0;
-        cosPolynomial = cosPolynomial * x2 + 1.0 / 2432902008176640000.0;
-        cosPolynomial = cosPolynomial * x2 - 1.0 / 6402373705728000.0;
-        cosPolynomial = cosPolynomial * x2 + 1.0 / 20922789888000.0;
-        cosPolynomial = cosPolynomial * x2 - 1.0 / 87178291200.0;
+        double cosPolynomial = -1.0 / 87178291200.0;
         cosPolynomial = cosPolynomial * x2 + 1.0 / 479001600.0;
         cosPolynomial = cosPolynomial * x2 - 1.0 / 3628800.0;
         cosPolynomial = cosPolynomial * x2 + 1.0 / 40320.0;
