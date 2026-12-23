@@ -38,6 +38,35 @@ namespace {
 
 using namespace fmvst;
 
+std::string utf8FromWide(const std::wstring& value) {
+    if (value.empty())
+        return {};
+    const int sourceLength = static_cast<int>(value.size());
+    const int required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        value.data(), sourceLength, nullptr, 0, nullptr, nullptr);
+    if (required <= 0)
+        return {};
+    std::string result(static_cast<std::size_t>(required), '\\0');
+    const int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+        value.data(), sourceLength, result.data(), required, nullptr, nullptr);
+    return written == required ? result : std::string {};
+}
+
+std::string csvEscapeField(const std::string& value) {
+    if (value.find_first_of(",\\\"\\r\\n") == std::string::npos)
+        return value;
+    std::string escaped;
+    escaped.reserve(value.size() + 2);
+    escaped.push_back('"');
+    for (char character : value) {
+        if (character == '"')
+            escaped.push_back('"');
+        escaped.push_back(character);
+    }
+    escaped.push_back('"');
+    return escaped;
+}
+
 constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
 constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 
@@ -2075,7 +2104,7 @@ private:
             : audioBackend == kAudioBackendWasapiShared ? "WASAPI Shared"
             : audioBackend == kAudioBackendWasapiExclusive ? "WASAPI Exclusive"
             : "ASIO unavailable") << ",text,active standalone output backend\n";
-        csv << "audio_device_name," << std::string(audioDeviceName.begin(), audioDeviceName.end())
+        csv << "audio_device_name," << csvEscapeField(utf8FromWide(audioDeviceName))
             << ",text,selected endpoint friendly name\n";
         csv << "audio_device_id," << (audioBackend == kAudioBackendWinMM
             ? (audioDeviceId == WAVE_MAPPER ? -1 : static_cast<long>(audioDeviceId)) : -2)
@@ -2100,8 +2129,7 @@ private:
                 ? "default Windows render endpoint" : "selected WASAPI endpoint")
             << ",text,WinMM capture uses the default endpoint; WASAPI capture follows the selected endpoint when an endpoint ID is present\n";
         csv << "wasapi_loopback_endpoint_id,"
-            << std::string(automaticDiagnosticLoopbackEndpointId.begin(),
-                           automaticDiagnosticLoopbackEndpointId.end())
+            << csvEscapeField(utf8FromWide(automaticDiagnosticLoopbackEndpointId))
             << ",text,empty means the Windows default render endpoint\n";
         csv << "wasapi_loopback_status,"
             << (automaticDiagnosticLoopbackSaved ? "success" : "unavailable")
