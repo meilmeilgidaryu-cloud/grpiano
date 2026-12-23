@@ -55,8 +55,13 @@ private:
     float tap(double sec) const {
         const int n = static_cast<int>(buf.size());
         double p = wr - sec * sr;
-        while (p < 0.0) p += n;
-        while (p >= n) p -= n;
+        // set() clamps the tap delay to less than one ring in either
+        // direction. One correction is sufficient and avoids a sample-rate
+        // dependent loop in this per-sample audio hot path.
+        if (p < 0.0)
+            p += n;
+        else if (p >= n)
+            p -= n;
         const int i = static_cast<int>(p);
         const float f = static_cast<float>(p - i);
         return buf[static_cast<size_t>(i)] * (1.f - f)
@@ -104,8 +109,12 @@ private:
     float read(int c, double sec) const {
         const int n = static_cast<int>(buf[0].size());
         double p = wr - sec * sr;
-        while (p < 0.0) p += n;
-        while (p >= n) p -= n;
+        // Echo delay is positive and never exceeds the 1.6 s ring;
+        // a single wrap keeps the interpolation index inside the ring.
+        if (p < 0.0)
+            p += n;
+        else if (p >= n)
+            p -= n;
         const int i = static_cast<int>(p);
         const float f = static_cast<float>(p - i);
         const auto& channel = buf[static_cast<size_t>(c)];

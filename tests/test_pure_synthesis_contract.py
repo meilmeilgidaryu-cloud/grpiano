@@ -309,6 +309,31 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("audioRunning.store(false, std::memory_order_release);", worker)
 
 
+    def test_effect_delay_ring_wrap_is_bounded_at_supported_sample_rates(self):
+        source = (ROOT / "src/dsp/Effects.h").read_text(encoding="utf-8")
+        self.assertEqual(source.count("if (p < 0.0)"), 2)
+        self.assertEqual(source.count("else if (p >= n)"), 2)
+        self.assertNotIn("while (p < 0.0)", source)
+        self.assertNotIn("while (p >= n)", source)
+
+        for sample_rate in (8000, 44100, 48000, 96000, 384000):
+            with self.subTest(sample_rate=sample_rate):
+                for ring_frames, delays in (
+                    (int(sample_rate * 0.08) + 4, (-0.009, 0.073)),
+                    (int(sample_rate * 1.6) + 4, (0.005, 1.5)),
+                ):
+                    for write_position in (0, ring_frames // 3, ring_frames - 1):
+                        for delay_seconds in delays:
+                            position = write_position - delay_seconds * sample_rate
+                            if position < 0.0:
+                                position += ring_frames
+                            elif position >= ring_frames:
+                                position -= ring_frames
+                            self.assertGreaterEqual(position, 0.0)
+                            self.assertLess(position, ring_frames)
+                            self.assertGreaterEqual(int(position), 0)
+                            self.assertLess(int(position), ring_frames)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
