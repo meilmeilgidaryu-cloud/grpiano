@@ -72,7 +72,7 @@ public:
         if (FAILED(hr))
             return lastError_ = hr;
 
-        const REFERENCE_TIME requestedDuration = std::max<REFERENCE_TIME>(
+        REFERENCE_TIME requestedDuration = std::max<REFERENCE_TIME>(
             10000, static_cast<REFERENCE_TIME>(
                 (10000000.0 * static_cast<double>(requestedFrames) / sampleRate) *
                 (exclusive ? 1.0 : 2.0)));
@@ -80,6 +80,25 @@ public:
         if (exclusive) {
             hr = audioClient_->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags,
                 requestedDuration, requestedDuration, format(), nullptr);
+            if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+                // Exclusive event-driven streams can require a hardware-aligned
+                // packet size. Query the aligned frame count from the failed
+                // client, release it, then initialize a fresh IAudioClient.
+                UINT32 alignedFrames = 0;
+                const HRESULT sizeResult = audioClient_->GetBufferSize(&alignedFrames);
+                if (FAILED(sizeResult) || alignedFrames == 0)
+                    return lastError_ = FAILED(sizeResult)
+                        ? sizeResult : AUDCLNT_E_BUFFER_SIZE_ERROR;
+                audioClient_.reset();
+                hr = device_->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                    reinterpret_cast<void**>(audioClient_.put()));
+                if (FAILED(hr))
+                    return lastError_ = hr;
+                requestedDuration = static_cast<REFERENCE_TIME>(
+                    (10000000.0 * static_cast<double>(alignedFrames) / sampleRate) + 0.5);
+                hr = audioClient_->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags,
+                    requestedDuration, requestedDuration, format(), nullptr);
+            }
         } else {
             hr = audioClient_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags,
                 requestedDuration, 0, format(), nullptr);
