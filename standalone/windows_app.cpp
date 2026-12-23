@@ -236,6 +236,10 @@ public:
         parallelVoiceRenderingEnabled = enabled;
     }
 
+    unsigned voiceWorkerCount() const noexcept {
+        return voiceWorkers.workerCount();
+    }
+
     void renderPcm16(short* output, int frameCount) {
         if (output == nullptr || frameCount <= 0)
             return;
@@ -2268,6 +2272,12 @@ private:
         csv << "render_chunk_period_ms," << std::fixed << std::setprecision(6)
             << 1000.0 * double(audioFramesPerBuffer) / kAudioRate
             << ",ms,render chunk duration rather than hardware period for WASAPI Shared\n";
+        csv << "polyphony_limit,128,voices,maximum simultaneous note voices\n";
+        csv << "voice_render_worker_count," << (renderer ? renderer->voiceWorkerCount() : 1)
+            << ",threads,includes the audio render thread\n";
+        csv << "voice_render_background_workers,"
+            << (renderer ? renderer->voiceWorkerCount() - 1 : 0)
+            << ",threads,persistent workers separate from the audio render thread\n";
         csv << "audio_backend," << (audioBackend == kAudioBackendWinMM ? "WinMM"
             : audioBackend == kAudioBackendWasapiShared ? "WASAPI Shared"
             : audioBackend == kAudioBackendWasapiExclusive ? "WASAPI Exclusive"
@@ -2738,6 +2748,12 @@ private:
             ? "WinMM" : audioBackend == kAudioBackendWasapiShared
                 ? "WASAPI Shared" : audioBackend == kAudioBackendWasapiExclusive
                     ? "WASAPI Exclusive" : "ASIO unavailable";
+        metric("polyphony_limit", 128.0, "voices", "maximum active note voices");
+        metric("voice_render_worker_count", renderer ? renderer->voiceWorkerCount() : 1,
+               "threads", "includes the audio render thread");
+        metric("voice_render_background_workers",
+               renderer ? renderer->voiceWorkerCount() - 1 : 0,
+               "threads", "persistent workers separate from the audio render thread");
         csv << "audio_backend," << backendName << ",text,active standalone output backend\n";
         csv << "audio_device_name," << std::string(audioDeviceName.begin(), audioDeviceName.end())
             << ",text,selected endpoint friendly name\n";

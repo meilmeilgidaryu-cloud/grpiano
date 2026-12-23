@@ -23,7 +23,7 @@ The synthesis engine supports up to **128 simultaneous voices**, using AVX2/FMA3
 
 Supported output buffers are 128, 256, 512 and 1024 frames. At 48 kHz, these represent approximately 2.67, 5.33, 10.67 and 21.33 ms per buffer. Smaller buffers reduce buffering latency but give the CPU and driver less time to complete each refill; 256 or 512 frames are good starting points. Three buffers remain queued, and the render worker requests MMCSS "Pro Audio" scheduling where Windows allows it. The selected output device (friendly name where possible) and buffer size are saved under `%LOCALAPPDATA%\\Fmvst Piano\\audio-settings.ini`, restored at the next launch, and recorded in `AudioDiagnostics.csv` and `AudioAutoTest.csv`. If a previously saved device is no longer present, startup falls back to the Windows default output.
 
-The command-line renderer self-test also checks the same MIDI note at 44.1, 48 and 96 kHz while rendering with all four selectable buffer sizes (128, 256, 512 and 1024 frames). At each sample rate it compares every stereo PCM16 sample against the 128-frame reference, so changing the host buffer boundary must not change the generated audio.
+The command-line renderer self-test checks the same MIDI note at 44.1, 48 and 96 kHz with all four selectable buffer sizes (128, 256, 512 and 1024 frames). It also compares serial and multi-core rendering at 16, 64 and 128 simultaneous voices through both note attack and release, requiring identical stereo PCM16 output.
 
 This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support for the YMM register state. The standalone checks these features before creating the audio engine and displays an error rather than risking an illegal-instruction crash. The VST3 checks the same features during component initialization.
 
@@ -40,7 +40,7 @@ The virtual keyboard supports click-and-drag glissando. Its key geometry is prec
 
 1. Select the intended WinMM, WASAPI Shared or WASAPI Exclusive driver, output device and buffer/render-chunk size, then press APPLY before starting the test.
 2. Close other applications that may play sound. WASAPI endpoint loopback records the Windows audio-engine mix, not only this piano. When WASAPI Shared or Exclusive is selected, it follows the selected endpoint; when WinMM is selected, it captures the default Windows multimedia render endpoint because the WinMM device index is not an MMDevice endpoint ID.
-3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then a 64-note chromatic stress chord spanning MIDI 21–84 across 16 MIDI channels, followed by its sustain release and long decay tail.
+3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then a 128-voice stress chord spread across eight registers and all 16 MIDI channels, followed by its sustain release and long decay tail.
 4. Close the app after the test. This writes `AudioDiagnostics.csv` with live WinMM callback, render-worker, queue/refill and MMCSS measurements.
 
 The following files are written beside `Fmvst Piano.exe`:
