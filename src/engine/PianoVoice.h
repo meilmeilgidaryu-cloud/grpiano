@@ -252,7 +252,7 @@ public:
         updateOscillatorFrequencies(startSeconds);
 
         // ---- Envelope precomputation (segment is nearly constant inside a chunk) ----
-        float partialEnvelope[PianoModel::partials()][kChunk] {};
+        float partialEnvelope[kChunk][PianoModel::partials()] {};
         float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noteEnvelope[kChunk] {};
@@ -289,7 +289,7 @@ public:
                 const float partial = interpolateCurve(
                     measured.partial[h].amplitude, partialSegment, partialFraction);
                 const float partialRelease = damping ? partialDamper[h] : 1.f;
-                partialEnvelope[h][k] = commonEnvelope * partial * masterGain
+                partialEnvelope[k][h] = commonEnvelope * partial * masterGain
                                       * partialRelease * killGain;
                 if (damping)
                     partialDamper[h] *= partialDamperStep[h];
@@ -420,7 +420,7 @@ private:
     template <bool InitializeAccum>
     inline void renderOscillatorGroup(
         int i, int n,
-        const float (&partialEnvelope)[PianoModel::partials()][kChunk],
+        const float (&partialEnvelope)[kChunk][PianoModel::partials()],
         float (&accum)[2][kChunk][8]) {
         F8 x = F8::load(&re[i]);
         F8 y = F8::load(&im[i]);
@@ -440,7 +440,7 @@ private:
             for (int lane = 0; lane < 8; ++lane) {
                 const int partial = pidx[lane];
                 laneGain[lane] = partial >= 0
-                    ? partialEnvelope[partial][k] : 0.f;
+                    ? partialEnvelope[k][partial] : 0.f;
             }
             const F8 env = F8::load(laneGain);
             const F8 gain = env * bg;
