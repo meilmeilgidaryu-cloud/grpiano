@@ -1595,8 +1595,14 @@ private:
                 if (FAILED(result))
                     break;
                 const bool rendered = renderWasapiFrames(output, destination, available);
-                const HRESULT releaseResult = output.releaseBuffer(available);
+                // Every successful GetBuffer must be paired with ReleaseBuffer.
+                // If shutdown interrupted rendering, return a silent packet so
+                // no partially rendered/uninitialized data reaches the endpoint.
+                const HRESULT releaseResult = output.releaseBuffer(
+                    available, rendered ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
                 if (!rendered) {
+                    if (!audioRunning.load(std::memory_order_acquire))
+                        break; // normal stop/driver switch
                     result = E_FAIL;
                     break;
                 }
