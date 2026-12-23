@@ -456,6 +456,10 @@ public:
             DeleteObject(uiKeyActiveBrush);
         if (uiKeyBorderPen != nullptr)
             DeleteObject(uiKeyBorderPen);
+        if (uiLiveBrush != nullptr)
+            DeleteObject(uiLiveBrush);
+        if (uiIdleBrush != nullptr)
+            DeleteObject(uiIdleBrush);
         if (uiBorderPen != nullptr)
             DeleteObject(uiBorderPen);
         if (uiAccentPen != nullptr)
@@ -669,6 +673,8 @@ private:
         uiKeyBlackBrush = CreateSolidBrush(RGB(24, 32, 44));
         uiKeyActiveBrush = CreateSolidBrush(RGB(75, 211, 190));
         uiKeyBorderPen = CreatePen(PS_SOLID, 1, RGB(115, 134, 157));
+        uiLiveBrush = CreateSolidBrush(RGB(75, 211, 153));
+        uiIdleBrush = CreateSolidBrush(RGB(226, 165, 96));
         uiBorderPen = CreatePen(PS_SOLID, 1, RGB(47, 63, 82));
         uiAccentPen = CreatePen(PS_SOLID, 2, RGB(75, 211, 190));
         uiFont = CreateFontW(-15, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
@@ -2844,8 +2850,11 @@ private:
             std::max(1L, client.right), std::max(1L, client.bottom)) : nullptr;
         const bool useBuffer = buffered && bitmap != nullptr;
         HGDIOBJ oldBitmap = useBuffer ? SelectObject(dc, bitmap) : nullptr;
-        if (!useBuffer)
+        if (!useBuffer) {
+            if (dc != nullptr)
+                DeleteDC(dc);
             dc = target;
+        }
         RECT dirty = ps.rcPaint;
         if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
             dirty = client;
@@ -2874,14 +2883,13 @@ private:
         drawRoundedPanel(dc, livePill, engineLive ? uiRaisedBrush : uiCardBrush);
         const COLORREF liveColor = engineLive
             ? RGB(75, 211, 153) : RGB(226, 165, 96);
-        HBRUSH liveDot = CreateSolidBrush(liveColor);
+        HBRUSH liveDot = engineLive ? uiLiveBrush : uiIdleBrush;
         HGDIOBJ oldBrush = SelectObject(dc, liveDot);
         HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
         Ellipse(dc, livePill.left + 12, livePill.top + 10,
                 livePill.left + 20, livePill.top + 18);
         SelectObject(dc, oldBrush);
         SelectObject(dc, oldPen);
-        DeleteObject(liveDot);
         drawText(dc, engineLive ? L"OUTPUT LIVE" : L"OUTPUT CHECK",
                  RECT{livePill.left + 27, livePill.top + 3, livePill.right - 6, livePill.bottom - 3},
                  RGB(218, 231, 240), uiSmallFont);
@@ -3477,6 +3485,8 @@ private:
     HBRUSH uiKeyBlackBrush = nullptr;
     HBRUSH uiKeyActiveBrush = nullptr;
     HPEN uiKeyBorderPen = nullptr;
+    HBRUSH uiLiveBrush = nullptr;
+    HBRUSH uiIdleBrush = nullptr;
     HPEN uiBorderPen = nullptr;
     HPEN uiAccentPen = nullptr;
     UiPage currentPage = UiPage::Play;

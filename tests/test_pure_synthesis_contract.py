@@ -368,6 +368,14 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("BitBlt(target, dirty.left, dirty.top", source)
         self.assertIn("invalidateKeyboard();", source)
 
+    def test_paint_reuses_status_brushes_and_cleans_failed_backbuffer_dc(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("uiLiveBrush = CreateSolidBrush", source)
+        self.assertIn("uiIdleBrush = CreateSolidBrush", source)
+        self.assertIn("HBRUSH liveDot = engineLive ? uiLiveBrush : uiIdleBrush;", source)
+        self.assertNotIn("HBRUSH liveDot = CreateSolidBrush", source)
+        self.assertIn("if (!useBuffer) {\n            if (dc != nullptr)\n                DeleteDC(dc);", source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
