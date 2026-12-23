@@ -60,6 +60,8 @@ public:
         sustainAmount = 0.f;
         t = 0;
         count = 0;
+        activePartialMask.fill(0);
+        activePartialCount = 0;
         blocks = 0;
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
@@ -287,7 +289,10 @@ public:
             const float damperGain = damping ? bodyDamper : 1.f;
             noteEnvelope[k] = commonEnvelope * killGain * damperGain;
 
-            for (int h = 0; h < PianoModel::partials(); ++h) {
+            // Only partials with live oscillator lanes are consumed below.
+            // The index list is rebuilt at note-on and after oscillator compaction.
+            for (int active = 0; active < activePartialCount; ++active) {
+                const int h = activePartialIndex[active];
                 const float partial = interpolateCurve(
                     measured.partial[h].amplitude, partialSegment, partialFraction);
                 const float partialRelease = damping ? partialDamper[h] : 1.f;
@@ -481,6 +486,9 @@ private:
     float sustainAmount = 0.f;
     float stereoWidthCorrection = 1.f;
     alignas(32) std::array<int, kOsc> partialIndex {};
+    alignas(32) std::array<int, PianoModel::partials()> activePartialIndex {};
+    std::array<uint8_t, PianoModel::partials()> activePartialMask {};
+    int activePartialCount = 0;
     // Body modes padded to multiple of 8 for SIMD (kBody==24)
     alignas(32) std::array<float, (kBody + 7) & ~7> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
@@ -535,6 +543,13 @@ private:
         im[i] = std::sin(phase);
         baseGain[i] = gain;
         partialIndex[i] = harmonic;
+        if (harmonic >= 0 && harmonic < PianoModel::partials()) {
+            const size_t partial = static_cast<size_t>(harmonic);
+            if (activePartialMask[partial] == 0) {
+                activePartialMask[partial] = 1;
+                activePartialIndex[activePartialCount++] = harmonic;
+            }
+        }
         splitRatio[i] = std::exp2(double(split) / 1200.0);
         panScale[i] = std::clamp(panMultiplier, -1.f, 1.f);
         const float balance = std::clamp(
@@ -758,6 +773,18 @@ private:
             ++write;
         }
         count = write;
+        activePartialMask.fill(0);
+        activePartialCount = 0;
+        for (int i = 0; i < count; ++i) {
+            const int harmonic = partialIndex[i];
+            if (harmonic >= 0 && harmonic < PianoModel::partials()) {
+                const size_t partial = static_cast<size_t>(harmonic);
+                if (activePartialMask[partial] == 0) {
+                    activePartialMask[partial] = 1;
+                    activePartialIndex[activePartialCount++] = harmonic;
+                }
+            }
+        }
         for (int i = count; i < used; ++i)
             clearOscillator(i);
         used = align8(count);
