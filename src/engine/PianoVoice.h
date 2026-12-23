@@ -448,7 +448,8 @@ private:
     PianoModel::Interp measured {};
     // 32-byte aligned oscillator state for AVX2 loads/stores
     alignas(32) std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
-    alignas(32) std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
+    alignas(32) std::array<float, kOsc> baseGain {}, gl {}, gr {}, panScale {};
+    alignas(32) std::array<double, kOsc> splitRatio {};
     alignas(32) std::array<float, PianoModel::partials()> partialDamperState {};
     alignas(32) std::array<float, PianoModel::partials()> partialDamperStep {};
     alignas(32) std::array<float, PianoModel::partials()> partialDamperClosedStep {};
@@ -496,7 +497,8 @@ private:
 
     void clearOscillator(int i) {
         re[i] = im[i] = cr[i] = ci[i] = omega[i] = radius[i] = baseGain[i] = 0.f;
-        gl[i] = gr[i] = splitCents[i] = panScale[i] = 0.f;
+        gl[i] = gr[i] = panScale[i] = 0.f;
+        splitRatio[i] = 1.0;
         partialIndex[i] = -1;
     }
 
@@ -513,7 +515,7 @@ private:
         im[i] = std::sin(phase);
         baseGain[i] = gain;
         partialIndex[i] = harmonic;
-        splitCents[i] = split;
+        splitRatio[i] = std::exp2(double(split) / 1200.0);
         panScale[i] = std::clamp(panMultiplier, -1.f, 1.f);
         const float balance = std::clamp(
             PianoModel::partialStereo(measured, harmonic, 0.16f) * panScale[i], -0.8f, 0.8f);
@@ -567,7 +569,7 @@ private:
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
             const double hz = (harmonic + 1) * f0 * measuredRatio[harmonic]
-                            * std::exp2(double(splitCents[i]) / 1200.0)
+                            * splitRatio[i]
                             * glideRatio;
             const double om = 6.283185307179586 * hz / sr;
             omega[i] = float(om);
@@ -729,7 +731,7 @@ private:
                 baseGain[write] = baseGain[i];
                 gl[write] = gl[i];
                 gr[write] = gr[i];
-                splitCents[write] = splitCents[i];
+                splitRatio[write] = splitRatio[i];
                 panScale[write] = panScale[i];
                 partialIndex[write] = partialIndex[i];
             }
