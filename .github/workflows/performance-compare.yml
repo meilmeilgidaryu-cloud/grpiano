@@ -39,11 +39,9 @@ jobs:
       - name: Checkout pre-optimization baseline
         uses: actions/checkout@v4
         with:
-          # Compare this commit to its direct predecessor so each A/B run
-          # isolates the change introduced by the current push.
-          # Compare this commit to its direct predecessor so each A/B run
-          # isolates the change introduced by the current push.
-          ref: ${{ github.event.before || github.sha }}
+          # Keep a stable pre-SIMD-envelope baseline so results from
+          # different optimization commits remain directly comparable.
+          ref: 79ad3c458994befcb4c6c79940a5f617f935c058
           path: baseline-src
 
       - uses: actions/setup-python@v5
