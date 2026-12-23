@@ -75,15 +75,25 @@ public:
     void push(const Command& command) {
         EnterCriticalSection(&lock);
         const size_t next = (writeIndex + 1) % commands.size();
-        if (next == readIndex)
+        if (next == readIndex) {
+            // Preserve the existing bounded-queue policy, but make dropped
+            // MIDI/UI commands visible in the standalone diagnostics.
             readIndex = (readIndex + 1) % commands.size();
+            droppedCommandCount.fetch_add(1, std::memory_order_relaxed);
+        }
         commands[writeIndex] = command;
         writeIndex = next;
         LeaveCriticalSection(&lock);
     }
 
     bool pop(Command& command) {
-        EnterCriticalSection(&lock);
+        // The audio worker must never wait behind a UI/MIDI producer. If the
+        // short producer critical section is occupied, defer this poll to the
+        // next 32-frame render chunk; the queued command remains intact.
+        if (!TryEnterCriticalSection(&lock)) {
+            consumerLockContentionCount.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
         if (readIndex == writeIndex) {
             LeaveCriticalSection(&lock);
             return false;
@@ -94,11 +104,26 @@ public:
         return true;
     }
 
+    void resetDiagnostics() {
+        consumerLockContentionCount.store(0, std::memory_order_relaxed);
+        droppedCommandCount.store(0, std::memory_order_relaxed);
+    }
+
+    std::uint64_t lockContentionCount() const {
+        return consumerLockContentionCount.load(std::memory_order_relaxed);
+    }
+
+    std::uint64_t droppedCommands() const {
+        return droppedCommandCount.load(std::memory_order_relaxed);
+    }
+
 private:
     CRITICAL_SECTION lock {};
     std::array<Command, 512> commands {};
     size_t readIndex = 0;
     size_t writeIndex = 0;
+    std::atomic<std::uint64_t> consumerLockContentionCount {0};
+    std::atomic<std::uint64_t> droppedCommandCount {0};
 };
 
 class PianoRenderer {
@@ -903,6 +928,7 @@ private:
     }
 
     void resetAudioDiagnostics() {
+        commands.resetDiagnostics();
         callbackCount.store(0, std::memory_order_relaxed);
         callbackDurationSampleCount.store(0, std::memory_order_relaxed);
         callbackDurationOverflowCount.store(0, std::memory_order_relaxed);
@@ -1074,6 +1100,12 @@ private:
                double(minimumQueuedBufferCount.load(std::memory_order_relaxed)), "buffers");
         metric("queued_buffers_at_shutdown",
                double(queuedBufferCount.load(std::memory_order_relaxed)), "buffers");
+        metric("command_queue_audio_lock_contention_count",
+               double(commands.lockContentionCount()), "count",
+               "audio worker deferred a command poll rather than waiting on the producer lock");
+        metric("command_queue_dropped_command_count",
+               double(commands.droppedCommands()), "count",
+               "oldest queued command discarded when the bounded queue was full");
         metric("refill_latency_over_buffer_period_count",
                double(refillLatencyOverPeriodCount.load(std::memory_order_relaxed)), "count",
                "late-refill estimate only; not a hardware underrun counter");
