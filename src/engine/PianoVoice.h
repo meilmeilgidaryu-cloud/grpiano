@@ -252,12 +252,12 @@ public:
         updateOscillatorFrequencies(startSeconds);
 
         // ---- Envelope precomputation (segment is nearly constant inside a chunk) ----
-        float partialEnvelope[PianoModel::partials()][kChunk] {};
-        float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
-        float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
-        float noteEnvelope[kChunk] {};
-        std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
-        float bodyDamper = bodyDamperState;
+        // Every element read below is written for k < n before use. Avoid
+        // clearing these temporary envelopes on every voice render call.
+        float partialEnvelope[PianoModel::partials()][kChunk];
+        float noiseEnvelope[PianoModel::noiseBands()][kChunk];
+        float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
+        float noteEnvelope[kChunk];
 
         // Locate segments once at block start; advance only when needed.
         int envelopeSegment = 0;
@@ -282,17 +282,17 @@ public:
             const float commonEnvelope = interpolateCurve(
                 measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * float(k)) : 1.f;
-            const float damperGain = damping ? bodyDamper : 1.f;
+            const float damperGain = damping ? bodyDamperState : 1.f;
             noteEnvelope[k] = commonEnvelope * killGain * damperGain;
 
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const float partial = interpolateCurve(
                     measured.partial[h].amplitude, partialSegment, partialFraction);
-                const float partialRelease = damping ? partialDamper[h] : 1.f;
+                const float partialRelease = damping ? partialDamperState[h] : 1.f;
                 partialEnvelope[h][k] = commonEnvelope * partial * masterGain
                                       * partialRelease * killGain;
                 if (damping)
-                    partialDamper[h] *= partialDamperStep[h];
+                    partialDamperState[h] *= partialDamperStep[h];
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
@@ -304,13 +304,8 @@ public:
                     -0.85f, 0.85f);
             }
             if (damping)
-                bodyDamper *= bodyDamperStep;
+                bodyDamperState *= bodyDamperStep;
         }
-        if (damping) {
-            partialDamperState = partialDamper;
-            bodyDamperState = bodyDamper;
-        }
-
         // ---- Additive oscillators (AVX2 8-wide with FMA complex multiply) ----
         // Accumulator: [L/R][sample][lane 0..7] kept in registers as much as possible
         alignas(32) float accum[2][kChunk][8] = {};
