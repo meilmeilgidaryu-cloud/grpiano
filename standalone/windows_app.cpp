@@ -3546,12 +3546,12 @@ public:
         for (const int voiceCount : {16, 64, 128}) {
             CommandQueue serialQueue;
             CommandQueue parallelQueue;
-            PianoRenderer serialRenderer(serialQueue);
-            PianoRenderer parallelRenderer(parallelQueue);
-            serialRenderer.prepare(48000.0);
-            parallelRenderer.prepare(48000.0);
-            serialRenderer.setParallelVoiceRenderingEnabled(false);
-            parallelRenderer.setParallelVoiceRenderingEnabled(true);
+            auto serialRenderer = std::make_unique<PianoRenderer>(serialQueue);
+            auto parallelRenderer = std::make_unique<PianoRenderer>(parallelQueue);
+            serialRenderer->prepare(48000.0);
+            parallelRenderer->prepare(48000.0);
+            serialRenderer->setParallelVoiceRenderingEnabled(false);
+            parallelRenderer->setParallelVoiceRenderingEnabled(true);
 
             std::array<int, 128> notes {};
             std::array<int, 128> channels {};
@@ -3568,8 +3568,8 @@ public:
             std::array<short, kAudioFrames * 2> serialPcm {};
             std::array<short, kAudioFrames * 2> parallelPcm {};
             for (int block = 0; block < 3; ++block) {
-                serialRenderer.renderPcm16(serialPcm.data(), kAudioFrames);
-                parallelRenderer.renderPcm16(parallelPcm.data(), kAudioFrames);
+                serialRenderer->renderPcm16(serialPcm.data(), kAudioFrames);
+                parallelRenderer->renderPcm16(parallelPcm.data(), kAudioFrames);
                 if (serialPcm != parallelPcm)
                     return false;
             }
@@ -3581,8 +3581,8 @@ public:
                 parallelQueue.push({kNoteOff, channel, note, 0, 0.0f});
             }
             for (int block = 0; block < 3; ++block) {
-                serialRenderer.renderPcm16(serialPcm.data(), kAudioFrames);
-                parallelRenderer.renderPcm16(parallelPcm.data(), kAudioFrames);
+                serialRenderer->renderPcm16(serialPcm.data(), kAudioFrames);
+                parallelRenderer->renderPcm16(parallelPcm.data(), kAudioFrames);
                 if (serialPcm != parallelPcm)
                     return false;
             }
