@@ -1168,19 +1168,21 @@ private:
             return;
 
         const LRESULT backendSelection = SendMessageW(audioBackendCombo, CB_GETCURSEL, 0, 0);
-        const LRESULT deviceSelection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
-        const LRESULT bufferSelection = SendMessageW(audioBufferCombo, CB_GETCURSEL, 0, 0);
-        if (backendSelection == CB_ERR || deviceSelection == CB_ERR || bufferSelection == CB_ERR) {
-            setStatus(L"Choose an audio driver, output device and buffer size first");
-            return;
-        }
-        if (backendSelection < kAudioBackendWinMM || backendSelection > kAudioBackendAsio) {
+        if (backendSelection == CB_ERR ||
+            backendSelection < kAudioBackendWinMM ||
+            backendSelection > kAudioBackendAsio) {
             setStatus(L"The selected audio driver is invalid");
             return;
         }
         const auto requestedBackend = static_cast<AudioBackend>(backendSelection);
         if (requestedBackend == kAudioBackendAsio) {
             setStatus(L"ASIO is not enabled in this build. The Steinberg SDK requires a separate license agreement.");
+            return;
+        }
+        const LRESULT deviceSelection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
+        const LRESULT bufferSelection = SendMessageW(audioBufferCombo, CB_GETCURSEL, 0, 0);
+        if (deviceSelection == CB_ERR || bufferSelection == CB_ERR) {
+            setStatus(L"Choose an output device and buffer size first");
             return;
         }
 
