@@ -35,8 +35,8 @@ class RenderBenchmarkDeadlineTests(unittest.TestCase):
                 "p50_ms": 0.4,
                 "p95_ms": min(0.8, p99),
                 "p99_ms": p99,
-                "max_ms": max(1.0, p99 + 0.1),
-                "max_budget_percent": 100.0 * max(1.0, p99 + 0.1) / 10.666667,
+                "max_ms": max(1.0, p99 + 1.0),
+                "max_budget_percent": 100.0 * max(1.0, p99 + 1.0) / 10.666667,
                 "peak_pcm16": 100,
                 "checksum": 1234567 + voices,
             })
@@ -57,7 +57,8 @@ class RenderBenchmarkDeadlineTests(unittest.TestCase):
             path = self.write_csv(Path(temp), 10.2)
             result = self.invoke(path, True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("observed max=10.3000 ms", result.stdout)
+            self.assertIn("observed max=11.2000 ms", result.stdout)
+            self.assertIn("p99=10.2000 ms", result.stdout)
 
     def test_p99_gate_rejects_64_voice_deadline_miss(self):
         with tempfile.TemporaryDirectory() as temp:
