@@ -211,7 +211,7 @@ public:
 
         if (bits == 24 && blockAlign() == 6) {
             for (size_t i = 0; i < static_cast<size_t>(frames) * 2; ++i) {
-                const std::int32_t value = static_cast<std::int32_t>(source[i]) << 8;
+                const std::int32_t value = static_cast<std::int32_t>(source[i]) * 256;
                 destination[i * 3] = static_cast<BYTE>(value & 0xff);
                 destination[i * 3 + 1] = static_cast<BYTE>((value >> 8) & 0xff);
                 destination[i * 3 + 2] = static_cast<BYTE>((value >> 16) & 0xff);
@@ -222,7 +222,7 @@ public:
         if (bits == 32 && blockAlign() == 8) {
             auto* output = reinterpret_cast<std::int32_t*>(destination);
             for (size_t i = 0; i < static_cast<size_t>(frames) * 2; ++i)
-                output[i] = static_cast<std::int32_t>(source[i]) << 16;
+                output[i] = static_cast<std::int32_t>(source[i]) * 65536;
             return true;
         }
         return false;
@@ -254,6 +254,19 @@ private:
             }
             return result;
         };
+
+        // The classic 16-bit PCM format is still the most widely accepted
+        // shared/exclusive endpoint format; probe it before extensible formats.
+        WAVEFORMATEX pcm16 {};
+        pcm16.wFormatTag = WAVE_FORMAT_PCM;
+        pcm16.nChannels = 2;
+        pcm16.nSamplesPerSec = sampleRate;
+        pcm16.wBitsPerSample = 16;
+        pcm16.nBlockAlign = 4;
+        pcm16.nAvgBytesPerSec = sampleRate * pcm16.nBlockAlign;
+        pcm16.cbSize = 0;
+        if (tryExact(&pcm16) == S_OK)
+            return S_OK;
 
         const std::array<UINT16, 4> bitDepths = {16, 24, 32, 32};
         for (size_t i = 0; i < bitDepths.size(); ++i) {
