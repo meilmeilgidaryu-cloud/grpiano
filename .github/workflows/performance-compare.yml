@@ -9,6 +9,7 @@ on:
       - 'tools/aggregate_render_benchmark.py'
       - 'src/engine/PianoVoice.h'
       - 'src/engine/Sympathetic.h'
+      - 'src/dsp/Effects.h'
       - 'src/dsp/Simd.h'
       - 'standalone/windows_app.cpp'
       - 'vst3/op1_piano.cpp'
