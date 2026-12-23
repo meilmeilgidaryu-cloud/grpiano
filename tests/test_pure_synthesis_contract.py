@@ -220,7 +220,7 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("void wasapiRenderWorker()", source)
         self.assertIn("output.currentPadding(padding)", source)
         self.assertIn("output.getBuffer(available, &destination)", source)
-        self.assertIn("output.releaseBuffer(available)", source)
+        self.assertIn("output.releaseBuffer(\\n                    available, rendered ? 0 : AUDCLNT_BUFFERFLAGS_SILENT)", source)
         self.assertIn("renderAudioSamples(pcm.data(), chunk)", source)
         self.assertIn("output.convertPcm16", source)
         self.assertIn("AUDCLNT_SHAREMODE_SHARED", backend)
