@@ -41,6 +41,23 @@ struct F8 {
         return {_mm256_set_ps(h, g, f, e, d, c, b, a)};
     }
 
+    // Load eight per-lane envelope values using the stable oscillator-to-
+    // partial index map. The masked form zeroes padded lanes without ever
+    // forming an out-of-range memory access.
+    static F8 gather(const float* base, const int* indices) {
+        const __m256i indexVector = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(indices));
+        return {_mm256_i32gather_ps(base, indexVector, sizeof(float))};
+    }
+    static F8 gatherMasked(const float* base, const int* indices) {
+        const __m256i indexVector = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(indices));
+        const __m256i valid = _mm256_cmpgt_epi32(indexVector, _mm256_set1_epi32(-1));
+        return {_mm256_mask_i32gather_ps(
+            _mm256_setzero_ps(), base, indexVector,
+            _mm256_castsi256_ps(valid), sizeof(float))};
+    }
+
     void store(float* p)  const { _mm256_storeu_ps(p, v); }
     void storeA(float* p) const { _mm256_store_ps(p, v); }
 

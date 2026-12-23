@@ -463,20 +463,12 @@ private:
             pidx[lane] = partialIndex[i + lane];
 
         for (int k = 0; k < n; ++k) {
-            alignas(32) float laneGain[8];
-            if constexpr (FullGroup) {
-                // Every lane is a real oscillator: no padding test in the hot loop.
-                for (int lane = 0; lane < 8; ++lane)
-                    laneGain[lane] = partialEnvelope[k][pidx[lane]];
-            } else {
-                // Only the final group can contain padded, inactive lanes.
-                for (int lane = 0; lane < 8; ++lane) {
-                    const int partial = pidx[lane];
-                    laneGain[lane] = partial >= 0
-                        ? partialEnvelope[k][partial] : 0.f;
-                }
-            }
-            const F8 env = F8::load(laneGain);
+            // The eight lanes are independent gathers from one sample-major
+            // envelope row. Preserve the same float multiply and subsequent
+            // accumulation order while eliminating the scalar lane staging.
+            const F8 env = FullGroup
+                ? F8::gather(&partialEnvelope[k][0], pidx)
+                : F8::gatherMasked(&partialEnvelope[k][0], pidx);
             const F8 gain = env * bg;
 
             // Resonator step with FMA: nx = x*c - y*s; y = x*s + y*c.
