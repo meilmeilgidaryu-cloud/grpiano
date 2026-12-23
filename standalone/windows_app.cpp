@@ -815,37 +815,37 @@ private:
 
         // Play page: five tone controls and pedal/MIDI access fit without
         // scrolling at the fixed window size.
-        place(midiCombo, rightPanelLeft + 18, 188, rightPanelWidth - 36, 25, playPage);
-        place(midiStatusLabel, rightPanelLeft + 18, 216, rightPanelWidth - 36, 30, playPage);
-        place(sustainLabel, rightPanelLeft + 18, 252, rightPanelWidth - 84, 18, playPage);
-        place(sustainValueLabel, right - 64, 252, 46, 18, playPage);
-        place(sustainTrack, rightPanelLeft + 16, 272, rightPanelWidth - 32, 28, playPage);
+        place(midiCombo, rightPanelLeft + 18, 197, rightPanelWidth - 36, 25, playPage);
+        place(midiStatusLabel, rightPanelLeft + 18, 224, rightPanelWidth - 36, 26, playPage);
+        place(sustainLabel, rightPanelLeft + 18, 254, rightPanelWidth - 84, 18, playPage);
+        place(sustainValueLabel, right - 64, 254, 46, 18, playPage);
+        place(sustainTrack, rightPanelLeft + 16, 274, rightPanelWidth - 32, 27, playPage);
         place(softCheck, rightPanelLeft + 16, 306, rightPanelWidth - 32, 26, playPage);
 
         const int sliderLeft = margin + 18;
         const int sliderWidth = leftPanelWidth - 36;
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
-            const int y = contentTop + 54 + static_cast<int>(i) * 41;
+            const int y = contentTop + 84 + static_cast<int>(i) * 36;
             place(slider.titleLabel, sliderLeft, y, sliderWidth - 56, 18, playPage);
             place(slider.valueLabel, sliderLeft + sliderWidth - 52, y, 52, 18, playPage);
-            place(slider.track, sliderLeft, y + 17, sliderWidth, 25, playPage);
+            place(slider.track, sliderLeft, y + 17, sliderWidth, 22, playPage);
         }
 
         // Audio page: controls are deliberately grouped into two clean rows.
-        place(audioOutputLabel, margin + 18, contentTop + 54, 200, 18, audioPage);
-        place(audioBackendCombo, margin + 18, contentTop + 76, 235, 27, audioPage);
-        place(audioDeviceLabel, margin + 280, contentTop + 54,
+        place(audioOutputLabel, margin + 18, contentTop + 86, 220, 18, audioPage);
+        place(audioBackendCombo, margin + 18, contentTop + 108, 235, 27, audioPage);
+        place(audioDeviceLabel, margin + 280, contentTop + 86,
               std::max(150, right - (margin + 280)), 18, audioPage);
-        place(audioDeviceCombo, margin + 280, contentTop + 76,
+        place(audioDeviceCombo, margin + 280, contentTop + 108,
               std::max(150, right - (margin + 280)), 27, audioPage);
-        place(audioBufferLabel, margin + 18, contentTop + 142, 160, 18, audioPage);
-        place(audioBufferCombo, margin + 18, contentTop + 164, 160, 27, audioPage);
-        place(audioApplyButton, margin + 198, contentTop + 162, 100, 32, audioPage);
-        place(audioRefreshButton, margin + 312, contentTop + 162, 100, 32, audioPage);
+        place(audioBufferLabel, margin + 18, contentTop + 154, 160, 18, audioPage);
+        place(audioBufferCombo, margin + 18, contentTop + 176, 160, 27, audioPage);
+        place(audioApplyButton, margin + 198, contentTop + 174, 100, 32, audioPage);
+        place(audioRefreshButton, margin + 312, contentTop + 174, 100, 32, audioPage);
 
-        const int statusY = diagnosticsPage ? contentTop + 214
-            : audioPage ? contentTop + 218 : contentBottom - 48;
+        const int statusY = diagnosticsPage ? contentTop + 218
+            : audioPage ? contentTop + 232 : contentBottom - 48;
         const int statusX = diagnosticsPage ? margin + 18
             : audioPage ? margin + 18 : rightPanelLeft + 18;
         const int statusWidth = diagnosticsPage || audioPage
@@ -853,7 +853,7 @@ private:
         place(statusLabel, statusX, statusY, std::max(140, statusWidth), 42,
               true);
 
-        place(diagnosticButton, margin + 18, contentTop + 108, 300, 42,
+        place(diagnosticButton, margin + 18, contentTop + 138, 300, 42,
               diagnosticsPage);
 
         // Every child control is positioned from the actual client rectangle;
@@ -2860,9 +2860,9 @@ private:
         FillRect(dc, &headerAccent, accentBrush);
         DeleteObject(accentBrush);
 
-        drawText(dc, L"FMVST", RECT{34, 14, 118, 38},
+        drawText(dc, L"FMVST", RECT{34, 8, 118, 25},
                  RGB(90, 221, 199), uiSmallFont);
-        drawText(dc, L"Piano", RECT{34, 31, 145, 59},
+        drawText(dc, L"Piano", RECT{34, 25, 145, 59},
                  RGB(240, 246, 252), uiTitleFont);
         drawText(dc, L"MEASURED ACOUSTIC ENGINE  /  88-KEY INSTRUMENT",
                  RECT{148, 30, width - 170, 53},
@@ -2936,10 +2936,10 @@ private:
                 RECT{performancePanel.left + 18, 158, performancePanel.right - 18, 184},
                 RGB(238, 245, 252), uiFont);
             drawText(dc, L"MIDI INPUT",
-                RECT{performancePanel.left + 18, 171, performancePanel.right - 18, 187},
+                RECT{performancePanel.left + 18, 181, performancePanel.right - 18, 196},
                 RGB(139, 158, 181), uiSmallFont);
             drawText(dc, L"SUSTAIN",
-                RECT{performancePanel.left + 18, 250, performancePanel.right - 74, 267},
+                RECT{performancePanel.left + 18, 254, performancePanel.right - 74, 270},
                 RGB(139, 158, 181), uiSmallFont);
             drawText(dc, L"QWERTY: Z-M / Q-P     SPACE: sustain",
                 RECT{performancePanel.left + 18, 333, performancePanel.right - 12, 350},
@@ -2956,14 +2956,8 @@ private:
             drawText(dc, L"Choose the Windows output path and apply it safely.",
                 RECT{panel.left + 18, panel.top + 68, panel.right - 18, panel.top + 90},
                 RGB(126, 145, 167), uiSmallFont);
-            drawText(dc, L"BUFFER / CHUNK",
-                RECT{panel.left + 18, panel.top + 140, panel.right - 18, panel.top + 158},
-                RGB(139, 158, 181), uiSmallFont);
             drawText(dc, L"48 kHz  ·  Stereo  ·  128 / 256 / 512 / 1024 frames",
-                RECT{panel.left + 18, panel.top + 200, panel.right - 18, panel.top + 220},
-                RGB(126, 145, 167), uiSmallFont);
-            drawText(dc, L"Shared mode uses the Windows engine period; CHUNK is the renderer size.",
-                RECT{panel.left + 18, panel.top + 222, panel.right - 18, panel.top + 244},
+                RECT{panel.left + 18, panel.top + 208, panel.right - 18, panel.top + 228},
                 RGB(126, 145, 167), uiSmallFont);
         } else {
             const RECT panel {20, 126, width - 20, contentBottom};
@@ -2981,12 +2975,12 @@ private:
                 RECT{panel.left + 18, panel.top + 100, panel.right - 18, panel.top + 122},
                 RGB(126, 145, 167), uiSmallFont);
             drawText(dc, L"Close other audio apps for a cleaner endpoint loopback recording.",
-                RECT{panel.left + 18, panel.top + 160, panel.right - 18, panel.top + 180},
+                RECT{panel.left + 18, panel.top + 184, panel.right - 18, panel.top + 204},
                 RGB(126, 145, 167), uiSmallFont);
         }
 
         drawText(dc, L"VIRTUAL KEYBOARD  /  A0 — C8",
-            RECT{20, keyboard.top - 22, width - 20, keyboard.top - 5},
+            RECT{20, keyboard.top - 16, width - 20, keyboard.top - 2},
             RGB(132, 154, 180), uiSmallFont);
         drawPianoKeyboard(dc, client);
 

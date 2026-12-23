@@ -358,6 +358,16 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("uiKeyBlackBrush", source)
         self.assertIn("uiKeyActiveBrush", source)
 
+    def test_keyboard_input_uses_partial_repaint_and_drag_glissando(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("void invalidateKeyboard() const", source)
+        self.assertIn("InvalidateRect(hwnd, &dirty, FALSE)", source)
+        self.assertIn("case WM_MOUSEMOVE:", source)
+        self.assertIn("handleMouseDrag(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))", source)
+        self.assertIn("IntersectClipRect(dc, dirty.left, dirty.top, dirty.right, dirty.bottom)", source)
+        self.assertIn("BitBlt(target, dirty.left, dirty.top", source)
+        self.assertIn("invalidateKeyboard();", source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
