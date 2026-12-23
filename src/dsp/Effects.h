@@ -158,7 +158,9 @@ public:
         for (int c = 0; c < 2; ++c)
             for (int k = 0; k < 4; ++k)
                 er[c] += input.ago(tap[c][k]) * (0.34f - 0.06f * k);
-        const float pre = input.ago(static_cast<int>(input.buf.size()) - 1) * 0.22f;
+        // input.put() has advanced pos to the next write slot; the
+        // maximum-delay tap (buffer size - 1) therefore reads exactly pos.
+        const float pre = input.buf[static_cast<size_t>(input.pos)] * 0.22f;
         float v[8];
         for (int i = 0; i < 8; ++i) {
             line[i].store += damp * (line[i].buf[static_cast<size_t>(line[i].pos)] - line[i].store);
@@ -189,25 +191,18 @@ private:
             store = 0.f;
         }
         void put(float x) {
-            if (buf.empty()) return;
+            // Reverb::process is called only after prepare() has initialized
+            // every delay line. pos is always kept inside the ring.
             const int size = static_cast<int>(buf.size());
             buf[static_cast<size_t>(pos)] = x;
-            // pos is maintained in [0, size): a single wrap branch is enough
-            // and avoids an integer modulo in the per-sample feedback path.
             if (++pos == size)
                 pos = 0;
         }
-        float ago(int n) const {
-            if (buf.empty()) return 0.f;
+        float ago(int offset) const {
+            // Every tap is in [0, size): early reflections are shorter than
+            // the 50 ms input ring at every supported sample rate. A single
+            // negative-index wrap is therefore sufficient; no modulo path.
             const int size = static_cast<int>(buf.size());
-            // Reverb taps are normally already in [0, size). Keep the
-            // general modulo fallback for defensive out-of-range callers.
-            int offset = n;
-            if (offset < 0 || offset >= size) {
-                offset %= size;
-                if (offset < 0)
-                    offset += size;
-            }
             int index = pos - offset - 1;
             if (index < 0)
                 index += size;
