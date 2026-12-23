@@ -290,7 +290,6 @@ public:
                         startSec, partialSegment, pf);
         }
 
-        const int partialPaddedCount = (activePartialCount + 7) & ~7;
         for (int k = 0; k < n; ++k) {
             const float seconds = float(double(t + k) / sr);
             float envelopeFraction = 0.f;
@@ -593,7 +592,6 @@ private:
                     activePartialSlotForHarmonic[static_cast<size_t>(harmonic)];
         }
 
-        partialAmplitudeByPoint.fill(0.f);
         for (int point = 0; point < PianoModel::partialPoints(); ++point) {
             float* row = partialAmplitudeByPoint.data()
                 + static_cast<std::size_t>(point) * kPartialStride;
