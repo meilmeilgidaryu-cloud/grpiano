@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <cwchar>
 #include <cstdint>
 #include <fstream>
@@ -221,8 +222,11 @@ public:
     explicit PianoRenderer(CommandQueue& queue) : commandQueue(queue) {}
     ~PianoRenderer() { voiceWorkers.shutdown(); }
 
-    void prepare(double sampleRate) {
-        voiceWorkers.prepare();
+    void prepare(double sampleRate, bool enableParallelWorkers = true) {
+        if (enableParallelWorkers)
+            voiceWorkers.prepare();
+        else
+            voiceWorkers.shutdown();
         rate = sampleRate;
         for (auto& voice : voices)
             voice.prepare(rate);
@@ -3491,9 +3495,11 @@ public:
         return csv.good();
     }
 
-    static bool runSelfTest() {
+    static __declspec(noinline) bool runBufferBoundarySelfTest() {
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
         for (const int sampleRate : sampleRates) {
+            std::fprintf(stderr, "[self-test] sample-rate=%d begin\n", sampleRate);
+            std::fflush(stderr);
             std::vector<short> referencePcm;
             const int totalFrames = static_cast<int>(sampleRate * 0.75);
 
@@ -3501,9 +3507,11 @@ public:
             // renderer entry point. For a fixed sample rate, changing only the
             // host buffer boundaries must not alter one PCM sample.
             for (const int blockFrames : kAudioBufferOptions) {
+                std::fprintf(stderr, "[self-test] buffer=%d begin\n", blockFrames);
+                std::fflush(stderr);
                 CommandQueue queue;
                 auto testRenderer = std::make_unique<PianoRenderer>(queue);
-                testRenderer->prepare(sampleRate);
+                testRenderer->prepare(sampleRate, false);
                 queue.push({kNoteOn, 0, 60, 100, 0.0f});
 
                 std::array<short, kMaximumAudioFrames * 2> blockPcm {};
@@ -3542,14 +3550,23 @@ public:
             }
         }
 
+        return true;
+    }
+
+    static __declspec(noinline) bool runParallelVoiceParitySelfTest() {
         // Compare the parallel renderer with its serial reference for dense chords.
         for (const int voiceCount : {16, 64, 128}) {
+            std::fprintf(stderr, "[self-test] parallel parity voices=%d begin\n", voiceCount);
+            std::fflush(stderr);
             CommandQueue serialQueue;
             CommandQueue parallelQueue;
             auto serialRenderer = std::make_unique<PianoRenderer>(serialQueue);
             auto parallelRenderer = std::make_unique<PianoRenderer>(parallelQueue);
-            serialRenderer->prepare(48000.0);
-            parallelRenderer->prepare(48000.0);
+            serialRenderer->prepare(48000.0, false);
+            parallelRenderer->prepare(48000.0, true);
+            std::fprintf(stderr, "[self-test] workers serial=%u parallel=%u\n",
+                         serialRenderer->voiceWorkerCount(), parallelRenderer->voiceWorkerCount());
+            std::fflush(stderr);
             serialRenderer->setParallelVoiceRenderingEnabled(false);
             parallelRenderer->setParallelVoiceRenderingEnabled(true);
 
@@ -3568,6 +3585,8 @@ public:
             std::array<short, kAudioFrames * 2> serialPcm {};
             std::array<short, kAudioFrames * 2> parallelPcm {};
             for (int block = 0; block < 3; ++block) {
+                std::fprintf(stderr, "[self-test] held voices=%d block=%d\n", voiceCount, block);
+                std::fflush(stderr);
                 serialRenderer->renderPcm16(serialPcm.data(), kAudioFrames);
                 parallelRenderer->renderPcm16(parallelPcm.data(), kAudioFrames);
                 if (serialPcm != parallelPcm)
@@ -3581,12 +3600,32 @@ public:
                 parallelQueue.push({kNoteOff, channel, note, 0, 0.0f});
             }
             for (int block = 0; block < 3; ++block) {
+                std::fprintf(stderr, "[self-test] release voices=%d block=%d\n", voiceCount, block);
+                std::fflush(stderr);
                 serialRenderer->renderPcm16(serialPcm.data(), kAudioFrames);
                 parallelRenderer->renderPcm16(parallelPcm.data(), kAudioFrames);
                 if (serialPcm != parallelPcm)
                     return false;
             }
         }
+        return true;
+    }
+
+    static bool runSelfTest() {
+        std::fprintf(stderr, "[self-test] begin\n");
+        std::fflush(stderr);
+        if (!runBufferBoundarySelfTest()) {
+            std::fprintf(stderr, "[self-test] buffer-boundary phase failed\n");
+            std::fflush(stderr);
+            return false;
+        }
+        if (!runParallelVoiceParitySelfTest()) {
+            std::fprintf(stderr, "[self-test] serial/parallel PCM phase failed\n");
+            std::fflush(stderr);
+            return false;
+        }
+        std::fprintf(stderr, "[self-test] all phases passed\n");
+        std::fflush(stderr);
         return true;
     }
 private:
