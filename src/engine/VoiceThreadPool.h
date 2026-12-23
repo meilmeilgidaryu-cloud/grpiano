@@ -12,15 +12,17 @@
 #include <thread>
 #include <vector>
 
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+ #include <intrin.h>
+#elif defined(__i386__) || defined(__x86_64__)
+ #include <immintrin.h>
+#endif
+
 #if defined(_WIN32)
  #ifndef NOMINMAX
   #define NOMINMAX
  #endif
  #include <windows.h>
-#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
- #include <intrin.h>
-#elif defined(__i386__) || defined(__x86_64__)
- #include <immintrin.h>
 #endif
 
 namespace fmvst {

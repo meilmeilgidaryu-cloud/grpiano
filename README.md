@@ -4,6 +4,8 @@ Windows-first measured piano instrument and synthesis engine.
 
 The real-time synthesis core is highly optimised for **x86-64 AVX2 + FMA3** (8-wide float vectors, fused multiply-add resonators). SSE2 / NEON fallbacks remain available. CMake enables `-mavx2 -mfma` (or `/arch:AVX2`) by default.
 
+Both Standalone and VST3 support **128 simultaneous voices**. Each independent voice uses the AVX2/FMA3 synthesis kernels, and a persistent worker pool distributes active voices across the audio thread plus up to three background workers. Worker completion order does not change the output mix: contributions are reduced in stable voice-index order.
+
 ## Current build targets
 
 - **Windows x64 standalone desktop piano app** (native window, audio, MIDI input)
