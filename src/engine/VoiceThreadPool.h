@@ -96,13 +96,13 @@ public:
 #if !defined(_WIN32)
         {
             std::lock_guard<std::mutex> lock(waitMutex_);
-            job_ = nullptr;
-            context_ = nullptr;
+            context_.store(nullptr, std::memory_order_relaxed);
+            job_.store(nullptr, std::memory_order_release);
             stopping_.store(false, std::memory_order_release);
         }
 #else
-        job_ = nullptr;
-        context_ = nullptr;
+        context_.store(nullptr, std::memory_order_relaxed);
+        job_.store(nullptr, std::memory_order_release);
         stopping_.store(false, std::memory_order_release);
 #endif
         workerCount_ = 1;
@@ -125,8 +125,8 @@ public:
         }
 
 #if defined(_WIN32)
-        job_ = job;
-        context_ = context;
+        context_.store(context, std::memory_order_relaxed);
+        job_.store(job, std::memory_order_release);
         finishedWorkers_.store(0, std::memory_order_relaxed);
         generation_.fetch_add(1, std::memory_order_release);
         for (unsigned index = 0; index < count - 1; ++index)
@@ -134,8 +134,8 @@ public:
 #else
         {
             std::lock_guard<std::mutex> lock(waitMutex_);
-            job_ = job;
-            context_ = context;
+            context_.store(context, std::memory_order_relaxed);
+            job_.store(job, std::memory_order_release);
             finishedWorkers_.store(0, std::memory_order_relaxed);
             generation_.fetch_add(1, std::memory_order_release);
         }
@@ -174,8 +174,8 @@ private:
             // SetEvent/WaitForSingleObject and the generation acquire establish
             // publication of the callback's job/context fields.
             (void)generation_.load(std::memory_order_acquire);
-            const Job job = job_;
-            void* const context = context_;
+            const Job job = job_.load(std::memory_order_acquire);
+            void* const context = context_.load(std::memory_order_relaxed);
             const unsigned count = workerCount_;
             if (job != nullptr)
                 job(context, workerIndex, count);
@@ -193,8 +193,8 @@ private:
                 return;
 
             observedGeneration = generation_.load(std::memory_order_acquire);
-            const Job job = job_;
-            void* const context = context_;
+            const Job job = job_.load(std::memory_order_acquire);
+            void* const context = context_.load(std::memory_order_relaxed);
             const unsigned count = workerCount_;
             lock.unlock();
 
@@ -215,8 +215,8 @@ private:
     std::atomic<std::uint64_t> generation_ {0};
     std::atomic<unsigned> finishedWorkers_ {0};
     std::atomic<bool> stopping_ {false};
-    Job job_ = nullptr;
-    void* context_ = nullptr;
+    std::atomic<Job> job_ {nullptr};
+    std::atomic<void*> context_ {nullptr};
     unsigned workerCount_ = 1;
 };
 
