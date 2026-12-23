@@ -219,14 +219,17 @@ jobs:
       - name: Validate benchmark CSVs and exact PCM parity
         shell: pwsh
         run: |
+          # Validate both CSVs and compare PCM first, regardless of whether the
+          # optimized build meets the real-time deadline. This keeps numerical
+          # parity evidence available when a performance gate fails.
           python optimized-src/tools/validate_render_benchmark.py Baseline-AudioRenderBenchmark.csv
           if ($LASTEXITCODE -ne 0) { throw 'Baseline benchmark CSV validation failed.' }
-          python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv --require-64-voice-p99
-          if ($LASTEXITCODE -ne 0) { throw 'Optimized 64-voice held-render p99 deadline gate failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized benchmark CSV validation failed.' }
           python optimized-src/tools/validate_render_benchmark.py Baseline-ReleaseTailBenchmark.csv
           if ($LASTEXITCODE -ne 0) { throw 'Baseline release-tail CSV validation failed.' }
-          python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv --require-64-voice-p99
-          if ($LASTEXITCODE -ne 0) { throw 'Optimized 64-voice release-tail p99 deadline gate failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized release-tail CSV validation failed.' }
           python optimized-src/tools/compare_render_benchmark.py Baseline-AudioRenderBenchmark.csv Optimized-AudioRenderBenchmark.csv --output RendererPerformanceComparison.csv --summary RendererPerformanceSummary.json
           if ($LASTEXITCODE -ne 0) { throw 'A/B comparison failed: PCM parity or benchmark compatibility mismatch.' }
           python optimized-src/tools/compare_render_benchmark.py Baseline-ReleaseTailBenchmark.csv Optimized-ReleaseTailBenchmark.csv --output ReleaseTailPerformanceComparison.csv --summary ReleaseTailPerformanceSummary.json
@@ -235,6 +238,14 @@ jobs:
           Get-Content RendererPerformanceSummary.json
           Get-Content ReleaseTailPerformanceComparison.csv
           Get-Content ReleaseTailPerformanceSummary.json
+
+      - name: Gate optimized 64-voice p99 deadlines
+        shell: pwsh
+        run: |
+          python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv --require-64-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized 64-voice held-render p99 deadline gate failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv --require-64-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized 64-voice release-tail p99 deadline gate failed.' }
 
       - name: Upload same-runner performance comparison
         if: always()
