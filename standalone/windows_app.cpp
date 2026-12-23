@@ -1516,7 +1516,6 @@ private:
     std::atomic<bool> audioRunning {false};
     std::atomic<bool> audioPrimed {false};
     std::atomic<MMRESULT> audioError {MMSYSERR_NOERROR};
-    static constexpr size_t kAudioDiagnosticSampleCapacity = 32768;
 
     std::atomic<HANDLE> audioWakeEvent {nullptr};
     std::atomic<std::uint32_t> completedBufferMask {0};
