@@ -124,7 +124,8 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn('addDevice(L"Default Windows output", WAVE_MAPPER)', source)
         self.assertIn("waveOutOpen(&waveOut, audioDeviceId, &format", source)
         self.assertIn("audioFramesPerBuffer = requestedFrames", source)
-        self.assertIn("renderer->renderPcm16(buffer.samples.data(), audioFramesPerBuffer)", source)
+        self.assertIn("renderAudioSamples(buffer.samples.data(), audioFramesPerBuffer)", source)
+        self.assertIn("renderer->renderPcm16(destination, frameCount)", source)
         self.assertIn("buffer.header.dwBufferLength = static_cast<DWORD>(audioFramesPerBuffer * 4)", source)
 
     def test_standalone_exposes_supported_buffer_sizes_and_restarts_safely(self):
