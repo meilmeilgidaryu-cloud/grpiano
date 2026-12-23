@@ -18,7 +18,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: renderer-ab-main
+  # Keep every commit's paired baseline/optimized measurement; a newer push
+  # must not cancel a queued measurement for an earlier source revision.
+  group: renderer-ab-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
