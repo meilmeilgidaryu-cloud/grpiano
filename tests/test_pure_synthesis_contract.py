@@ -199,6 +199,21 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn('"p99_render_time_change_pct_by_voice_count"', source)
         self.assertIn('"p99_render_time_change_pct_overall"', source)
 
+    def test_partial_envelope_cache_uses_compact_slots_and_simd_interpolation(self):
+        source = (ROOT / "src/engine/PianoVoice.h").read_text(encoding="utf-8")
+        self.assertIn("static constexpr int kPartialStride =", source)
+        self.assertIn("partialAmplitudeByPoint", source)
+        self.assertIn("void rebuildActivePartialEnvelopeCache()", source)
+        self.assertIn("activePartialSlotForHarmonic", source)
+        self.assertIn("partialSlot[i] =", source)
+        self.assertIn("partialAmplitudeByPoint.fill(0.f)", source)
+        self.assertIn("rebuildActivePartialEnvelopeCache();", source)
+        self.assertIn("pidx[lane] = partialSlot[i + lane]", source)
+        self.assertIn("F8::load(amplitude0 + slot)", source)
+        self.assertIn("F8::load(amplitude1 + slot)", source)
+        self.assertIn("envelope.store(&partialEnvelope[k][slot])", source)
+        self.assertIn("partialDamperState[harmonic] = partialDamper[slot]", source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
