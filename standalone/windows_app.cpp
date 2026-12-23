@@ -584,6 +584,11 @@ private:
                 handleMouseUp();
                 return 0;
 
+            case WM_MOUSEMOVE:
+                if ((wParam & MK_LBUTTON) != 0)
+                    handleMouseDrag(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                return 0;
+
             case WM_CAPTURECHANGED:
                 releaseMouseNote();
                 return 0;
@@ -2841,7 +2846,12 @@ private:
         HGDIOBJ oldBitmap = useBuffer ? SelectObject(dc, bitmap) : nullptr;
         if (!useBuffer)
             dc = target;
-        FillRect(dc, &client, uiBackgroundBrush);
+        RECT dirty = ps.rcPaint;
+        if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
+            dirty = client;
+        if (useBuffer)
+            IntersectClipRect(dc, dirty.left, dirty.top, dirty.right, dirty.bottom);
+        FillRect(dc, &dirty, uiBackgroundBrush);
 
         const int width = client.right;
         const int height = client.bottom;
@@ -2866,7 +2876,7 @@ private:
             ? RGB(75, 211, 153) : RGB(226, 165, 96);
         HBRUSH liveDot = CreateSolidBrush(liveColor);
         HGDIOBJ oldBrush = SelectObject(dc, liveDot);
-        HGDIOBJ oldPen = SelectObject(dc, liveDot);
+        HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
         Ellipse(dc, livePill.left + 12, livePill.top + 10,
                 livePill.left + 20, livePill.top + 18);
         SelectObject(dc, oldBrush);
@@ -2981,7 +2991,9 @@ private:
         drawPianoKeyboard(dc, client);
 
         if (useBuffer) {
-            BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+            BitBlt(target, dirty.left, dirty.top,
+                   dirty.right - dirty.left, dirty.bottom - dirty.top,
+                   dc, dirty.left, dirty.top, SRCCOPY);
             SelectObject(dc, oldBitmap);
             DeleteObject(bitmap);
             DeleteDC(dc);
@@ -3090,6 +3102,14 @@ private:
         return -1;
     }
 
+    void invalidateKeyboard() const {
+        if (hwnd == nullptr)
+            return;
+        RECT dirty = cachedKeyboardArea;
+        dirty.bottom += 22; // include the A0 / C4 / C8 range labels
+        InvalidateRect(hwnd, &dirty, FALSE);
+    }
+
     void handleMouseDown(int x, int y) {
         if (automaticDiagnosticLockout.load(std::memory_order_acquire))
             return;
@@ -3099,7 +3119,22 @@ private:
         SetCapture(hwnd);
         mouseHeldNote = note;
         commands.push({kNoteOn, 0, note, 100, 0.0f});
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
+    }
+
+    void handleMouseDrag(int x, int y) {
+        if (GetCapture() != hwnd ||
+            automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
+        const int note = hitTestPiano(x, y);
+        if (note == mouseHeldNote)
+            return;
+        if (mouseHeldNote >= 0)
+            commands.push({kNoteOff, 0, mouseHeldNote, 0, 0.0f});
+        mouseHeldNote = note;
+        if (mouseHeldNote >= 0)
+            commands.push({kNoteOn, 0, mouseHeldNote, 100, 0.0f});
+        invalidateKeyboard();
     }
 
     void handleMouseUp() {
@@ -3112,8 +3147,7 @@ private:
         if (mouseHeldNote >= 0) {
             commands.push({kNoteOff, 0, mouseHeldNote, 0, 0.0f});
             mouseHeldNote = -1;
-            if (hwnd != nullptr)
-                InvalidateRect(hwnd, nullptr, FALSE);
+            invalidateKeyboard();
         }
     }
 
@@ -3145,7 +3179,7 @@ private:
             return;
         computerHeldNotes[static_cast<size_t>(note)] = true;
         commands.push({kNoteOn, 0, note, 92, 0.0f});
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void handleKeyUp(WPARAM key) {
@@ -3160,7 +3194,7 @@ private:
             return;
         computerHeldNotes[static_cast<size_t>(note)] = false;
         commands.push({kNoteOff, 0, note, 0, 0.0f});
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void releaseComputerKeys() {
@@ -3173,7 +3207,7 @@ private:
             }
         }
         setSustainDepth(0);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void releaseAllNotes() {

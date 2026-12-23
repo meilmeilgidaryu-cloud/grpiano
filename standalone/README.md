@@ -27,6 +27,15 @@ The command-line renderer self-test also checks the same MIDI note at 44.1, 48 a
 
 This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support for the YMM register state. The standalone checks these features before creating the audio engine and displays an error rather than risking an illegal-instruction crash. The VST3 checks the same features during component initialization.
 
+## Interface
+
+The Standalone opens in a fixed **800 x 600** window with three compact views:
+- **Play** — tone controls, MIDI input, sustain/soft pedal and the always-visible 88-key virtual keyboard.
+- **Audio** — WinMM / WASAPI Shared / WASAPI Exclusive selection, endpoint, buffer or render-chunk size, Apply and Refresh.
+- **Diagnostics** — the automatic 12-second register/chord/64-voice and release-tail capture.
+
+The virtual keyboard supports click-and-drag glissando. Its key geometry is precomputed when the client layout changes, and note presses invalidate only the keyboard strip so the audio UI remains responsive without repainting the full interface.
+
 ## Automatic diagnosis
 
 1. Select the intended WinMM, WASAPI Shared or WASAPI Exclusive driver, output device and buffer/render-chunk size, then press APPLY before starting the test.
