@@ -439,8 +439,8 @@ private:
         uint32_t rng = 1;
     };
 
-    template <bool InitializeAccum>
-    inline void renderOscillatorGroup(
+    template <bool InitializeAccum, bool FullGroup>
+    inline void renderOscillatorGroupImpl(
         int i, int n,
         const float (&partialEnvelope)[kChunk][PianoModel::partials()],
         float (&accum)[2][kChunk][8]) {
@@ -452,17 +452,24 @@ private:
         const F8 grv = F8::load(&gr[i]);
         const F8 bg  = F8::load(&baseGain[i]);
 
-        // Pre-gather partial indices for the 8 lanes (stable across the block).
+        // Oscillator-to-partial mapping is stable for the entire audio chunk.
         int pidx[8];
         for (int lane = 0; lane < 8; ++lane)
             pidx[lane] = partialIndex[i + lane];
 
         for (int k = 0; k < n; ++k) {
             alignas(32) float laneGain[8];
-            for (int lane = 0; lane < 8; ++lane) {
-                const int partial = pidx[lane];
-                laneGain[lane] = partial >= 0
-                    ? partialEnvelope[k][partial] : 0.f;
+            if constexpr (FullGroup) {
+                // Every lane is a real oscillator: no padding test in the hot loop.
+                for (int lane = 0; lane < 8; ++lane)
+                    laneGain[lane] = partialEnvelope[k][pidx[lane]];
+            } else {
+                // Only the final group can contain padded, inactive lanes.
+                for (int lane = 0; lane < 8; ++lane) {
+                    const int partial = pidx[lane];
+                    laneGain[lane] = partial >= 0
+                        ? partialEnvelope[k][partial] : 0.f;
+                }
             }
             const F8 env = F8::load(laneGain);
             const F8 gain = env * bg;
@@ -483,6 +490,17 @@ private:
         }
         x.store(&re[i]);
         y.store(&im[i]);
+    }
+
+    template <bool InitializeAccum>
+    inline void renderOscillatorGroup(
+        int i, int n,
+        const float (&partialEnvelope)[kChunk][PianoModel::partials()],
+        float (&accum)[2][kChunk][8]) {
+        if (i + 8 <= count)
+            renderOscillatorGroupImpl<InitializeAccum, true>(i, n, partialEnvelope, accum);
+        else
+            renderOscillatorGroupImpl<InitializeAccum, false>(i, n, partialEnvelope, accum);
     }
 
     PianoModel::Interp measured {};
