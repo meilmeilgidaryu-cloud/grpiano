@@ -1491,6 +1491,93 @@ public:
         return csv.good();
     }
 
+
+    // Measures the complete release path: note-off command handling,
+    // recursive damper decay, sympathetic strings and reverb.
+    static bool runReleaseTailBenchmark() {
+        std::ofstream csv("AudioReleaseTailBenchmark.csv", std::ios::out | std::ios::trunc);
+        if (!csv)
+            return false;
+
+        constexpr int heldBlocks = 48;       // 0.512 s at 48 kHz / 512 frames
+        constexpr int measuredBlocks = 256;  // 2.731 s of released-note tail
+        const double bufferBudgetMs =
+            1000.0 * double(kAudioFrames) / double(kAudioRate);
+        const std::array<int, 5> voiceCounts = {1, 16, 32, 48, 64};
+
+        csv << "voices,sample_rate_hz,frames_per_block,measured_blocks,"
+               "buffer_budget_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,"
+               "max_budget_percent,peak_pcm16,checksum\\n";
+        csv << std::fixed << std::setprecision(6);
+
+        for (const int voiceCount : voiceCounts) {
+            CommandQueue queue;
+            auto benchmarkRenderer = std::make_unique<PianoRenderer>(queue);
+            benchmarkRenderer->prepare(kAudioRate);
+
+            std::array<int, 64> notes {};
+            std::array<int, 64> channels {};
+            for (int voice = 0; voice < voiceCount; ++voice) {
+                const int note = 21 + ((voice * 17) % 88);
+                const int channel = voice % 16;
+                notes[static_cast<size_t>(voice)] = note;
+                channels[static_cast<size_t>(voice)] = channel;
+                queue.push({kNoteOn, channel, note, 96, 0.0f});
+            }
+
+            std::array<short, kAudioFrames * 2> pcm {};
+            for (int block = 0; block < heldBlocks; ++block)
+                benchmarkRenderer->renderPcm16(pcm.data(), kAudioFrames);
+
+            for (int voice = 0; voice < voiceCount; ++voice) {
+                queue.push({kNoteOff, channels[static_cast<size_t>(voice)],
+                            notes[static_cast<size_t>(voice)], 0, 0.0f});
+            }
+
+            std::vector<double> renderMs;
+            renderMs.reserve(measuredBlocks);
+            unsigned long long checksum = 14695981039346656037ULL;
+            long peak = 0;
+
+            for (int block = 0; block < measuredBlocks; ++block) {
+                const auto begin = std::chrono::steady_clock::now();
+                benchmarkRenderer->renderPcm16(pcm.data(), kAudioFrames);
+                const auto end = std::chrono::steady_clock::now();
+
+                renderMs.push_back(
+                    std::chrono::duration<double, std::milli>(end - begin).count());
+                for (size_t sample = 0; sample < pcm.size(); ++sample) {
+                    const long value = std::labs(static_cast<long>(pcm[sample]));
+                    peak = std::max(peak, value);
+                    checksum ^= static_cast<unsigned short>(pcm[sample]);
+                    checksum *= 1099511628211ULL;
+                }
+            }
+
+            std::sort(renderMs.begin(), renderMs.end());
+            const double meanMs =
+                std::accumulate(renderMs.begin(), renderMs.end(), 0.0) /
+                double(renderMs.size());
+            const auto percentile = [&renderMs](double q) {
+                const size_t index = std::min(
+                    renderMs.size() - 1,
+                    static_cast<size_t>(std::ceil(q * double(renderMs.size()))) - 1);
+                return renderMs[index];
+            };
+            const double maximumMs = renderMs.back();
+            const double maxBudgetPercent = 100.0 * maximumMs / bufferBudgetMs;
+
+            csv << voiceCount << ',' << kAudioRate << ',' << kAudioFrames << ','
+                << measuredBlocks << ',' << bufferBudgetMs << ',' << meanMs << ','
+                << percentile(0.50) << ',' << percentile(0.95) << ','
+                << percentile(0.99) << ',' << maximumMs << ','
+                << maxBudgetPercent << ',' << peak << ',' << checksum << '\\n';
+        }
+
+        csv.flush();
+        return csv.good();
+    }
+
     static bool runSelfTest() {
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
         for (const int sampleRate : sampleRates) {
@@ -1579,7 +1666,7 @@ private:
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     if (wcsstr(GetCommandLineW(), L"--benchmark") != nullptr)
-        return App::runRenderBenchmark() ? 0 : 4;
+        return App::runRenderBenchmark() && App::runReleaseTailBenchmark() ? 0 : 4;
     if (wcsstr(GetCommandLineW(), L"--self-test") != nullptr)
         return App::runSelfTest() ? 0 : 3;
 
