@@ -6,6 +6,12 @@ on:
     paths:
       - '.github/workflows/performance-compare.yml'
       - 'tools/compare_render_benchmark.py'
+      - 'tools/aggregate_render_benchmark.py'
+      - 'src/engine/PianoVoice.h'
+      - 'src/engine/Sympathetic.h'
+      - 'src/dsp/Simd.h'
+      - 'standalone/windows_app.cpp'
+      - 'vst3/op1_piano.cpp'
   workflow_dispatch:
 
 permissions:
@@ -69,15 +75,17 @@ jobs:
             Copy-Item -LiteralPath 'build/shared-generated-data/MetaPianoData.h' -Destination (Join-Path $buildDir 'generated-data/MetaPianoData.h') -Force
           }
 
-      - name: Normalize both benchmark sources to 128 blocks and FNV-1a PCM hash
+      - name: Normalize both benchmark sources to 256 blocks and FNV-1a PCM hash
         shell: pwsh
         run: |
           $sourceFiles = @(
             'baseline-src/standalone/windows_app.cpp',
             'optimized-src/standalone/windows_app.cpp'
           )
+          $oldWarmup = 'constexpr int warmupBlocks = 4;'
+          $newWarmup = 'constexpr int warmupBlocks = 24;'
           $oldBlocks = 'constexpr int measuredBlocks = 24;'
-          $newBlocks = 'constexpr int measuredBlocks = 128;'
+          $newBlocks = 'constexpr int measuredBlocks = 256;'
           $oldHashInit = 'unsigned long long checksum = 0;'
           $newHashInit = 'unsigned long long checksum = 14695981039346656037ULL;'
           $oldHashUpdate = 'checksum += static_cast<unsigned short>(pcm[sample]);'
@@ -86,9 +94,10 @@ jobs:
           foreach ($source in $sourceFiles) {
             $path = (Resolve-Path $source).Path
             $code = [System.IO.File]::ReadAllText($path)
-            foreach ($needle in @($oldBlocks, $oldHashInit, $oldHashUpdate)) {
+            foreach ($needle in @($oldWarmup, $oldBlocks, $oldHashInit, $oldHashUpdate)) {
               if (!$code.Contains($needle)) { throw "Expected benchmark source fragment not found in $source : $needle" }
             }
+            $code = $code.Replace($oldWarmup, $newWarmup)
             $code = $code.Replace($oldBlocks, $newBlocks)
             $code = $code.Replace($oldHashInit, $newHashInit)
             $code = $code.Replace($oldHashUpdate, $newHashUpdate)
@@ -115,21 +124,40 @@ jobs:
           cmake --build optimized-build --config Release --target fmvst_standalone --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Optimized Standalone build failed.' }
 
-      - name: Run baseline then optimized renderer benchmark on this runner
+      - name: Run three alternating baseline and optimized measurements
         shell: pwsh
         run: |
           $baselineExe = (Resolve-Path 'baseline-build/Release/fmvst_standalone.exe').Path
           $baselineWorking = (Resolve-Path 'baseline-build').Path
-          $baselineProcess = Start-Process -FilePath $baselineExe -ArgumentList '--benchmark' -WorkingDirectory $baselineWorking -Wait -PassThru -NoNewWindow
-          if ($baselineProcess.ExitCode -ne 0) { throw "Baseline benchmark failed: $($baselineProcess.ExitCode)" }
-
           $optimizedExe = (Resolve-Path 'optimized-build/Release/fmvst_standalone.exe').Path
           $optimizedWorking = (Resolve-Path 'optimized-build').Path
-          $optimizedProcess = Start-Process -FilePath $optimizedExe -ArgumentList '--benchmark' -WorkingDirectory $optimizedWorking -Wait -PassThru -NoNewWindow
-          if ($optimizedProcess.ExitCode -ne 0) { throw "Optimized benchmark failed: $($optimizedProcess.ExitCode)" }
 
-          Copy-Item 'baseline-build/AudioRenderBenchmark.csv' 'Baseline-AudioRenderBenchmark.csv' -Force
-          Copy-Item 'optimized-build/AudioRenderBenchmark.csv' 'Optimized-AudioRenderBenchmark.csv' -Force
+          function Invoke-RendererBenchmark {
+            param(
+              [string]$Executable,
+              [string]$WorkingDirectory,
+              [string]$OutputCsv,
+              [string]$Label
+            )
+            $process = Start-Process -FilePath $Executable -ArgumentList '--benchmark' -WorkingDirectory $WorkingDirectory -Wait -PassThru -NoNewWindow
+            if ($process.ExitCode -ne 0) { throw "$Label benchmark failed: $($process.ExitCode)" }
+            $generatedCsv = Join-Path $WorkingDirectory 'AudioRenderBenchmark.csv'
+            if (!(Test-Path $generatedCsv)) { throw "$Label benchmark CSV is missing." }
+            Copy-Item $generatedCsv $OutputCsv -Force
+          }
+
+          # Alternate order across repetitions to reduce frequency/thermal/order bias.
+          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-1.csv' 'Baseline run 1'
+          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-1.csv' 'Optimized run 1'
+          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-2.csv' 'Optimized run 2'
+          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-2.csv' 'Baseline run 2'
+          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-3.csv' 'Baseline run 3'
+          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-3.csv' 'Optimized run 3'
+
+          python optimized-src/tools/aggregate_render_benchmark.py --output Baseline-AudioRenderBenchmark.csv Baseline-Run-1.csv Baseline-Run-2.csv Baseline-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline repeat aggregation failed.' }
+          python optimized-src/tools/aggregate_render_benchmark.py --output Optimized-AudioRenderBenchmark.csv Optimized-Run-1.csv Optimized-Run-2.csv Optimized-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized repeat aggregation failed.' }
           Get-Content 'Baseline-AudioRenderBenchmark.csv'
           Get-Content 'Optimized-AudioRenderBenchmark.csv'
 
@@ -151,6 +179,8 @@ jobs:
         with:
           name: fmvst-piano-same-runner-performance-ab
           path: |
+            Baseline-Run-*.csv
+            Optimized-Run-*.csv
             Baseline-AudioRenderBenchmark.csv
             Optimized-AudioRenderBenchmark.csv
             RendererPerformanceComparison.csv
