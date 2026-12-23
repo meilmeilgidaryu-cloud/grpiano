@@ -39,13 +39,26 @@ constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 
 
 constexpr int kAudioRate = 48000;
-constexpr int kAudioFrames = 512;
+constexpr int kAudioFrames = 512; // renderer benchmark reference block and default output block
+constexpr int kMinimumAudioFrames = 128;
+constexpr int kMaximumAudioFrames = 1024;
 constexpr int kAudioBufferCount = 3;
 constexpr int kVoiceCount = 64;
 constexpr int kAutomaticDiagnosticButtonId = 2206;
-constexpr std::uint32_t kAutomaticDiagnosticBlocks = 1125; // 12 seconds at 48 kHz / 512 frames
-constexpr std::size_t kAutomaticDiagnosticFrames =
-    static_cast<std::size_t>(kAutomaticDiagnosticBlocks) * kAudioFrames;
+constexpr std::uint32_t kAutomaticDiagnosticFrames = 12u * kAudioRate;
+constexpr std::array<int, 4> kAudioBufferOptions = {128, 256, 512, 1024};
+constexpr std::array<std::uint32_t, 15> kAutomaticDiagnosticTargetFrames = {
+    0u, 45u * kAudioFrames, 60u * kAudioFrames, 105u * kAudioFrames,
+    135u * kAudioFrames, 165u * kAudioFrames, 210u * kAudioFrames,
+    240u * kAudioFrames, 300u * kAudioFrames, 336u * kAudioFrames,
+    390u * kAudioFrames, 435u * kAudioFrames, 540u * kAudioFrames,
+    630u * kAudioFrames, 660u * kAudioFrames
+};
+constexpr UINT kAudioDeviceComboId = 2110;
+constexpr UINT kAudioBufferComboId = 2111;
+constexpr UINT kAudioApplyButtonId = 2112;
+constexpr UINT kAudioRefreshButtonId = 2113;
+constexpr UINT kMidiStatusLabelId = 2115;
 
 enum ParameterId {
     kBrightness = 1,
@@ -108,6 +121,12 @@ public:
         readIndex = (readIndex + 1) % commands.size();
         LeaveCriticalSection(&lock);
         return true;
+    }
+
+    void clear() {
+        EnterCriticalSection(&lock);
+        readIndex = writeIndex;
+        LeaveCriticalSection(&lock);
     }
 
     void resetDiagnostics() {
@@ -323,7 +342,7 @@ private:
 
 struct AudioBuffer {
     WAVEHDR header {};
-    std::array<short, kAudioFrames * 2> samples {};
+    std::array<short, kMaximumAudioFrames * 2> samples {};
 };
 
 struct Slider {
@@ -353,6 +372,12 @@ public:
     ~App() {
         stopMidi();
         stopAudio();
+        if (uiFont != nullptr)
+            DeleteObject(uiFont);
+        if (uiBackgroundBrush != nullptr)
+            DeleteObject(uiBackgroundBrush);
+        if (uiControlBrush != nullptr)
+            DeleteObject(uiControlBrush);
     }
 
     int run(HINSTANCE instance, int showCommand) {
@@ -405,6 +430,7 @@ private:
         switch (message) {
             case WM_CREATE:
                 initializeUi();
+                refreshAudioDevices();
                 renderer->prepare(kAudioRate);
                 startAudio();
                 refreshMidiDevices();
@@ -413,6 +439,38 @@ private:
 
             case WM_ERASEBKGND:
                 return 1;
+
+            case WM_CTLCOLORSTATIC: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(215, 222, 232));
+                return reinterpret_cast<LRESULT>(uiBackgroundBrush);
+            }
+
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkMode(dc, OPAQUE);
+                SetBkColor(dc, RGB(36, 43, 53));
+                SetTextColor(dc, RGB(239, 243, 248));
+                return reinterpret_cast<LRESULT>(uiControlBrush);
+            }
+
+            case WM_CTLCOLORBTN: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(230, 236, 244));
+                return reinterpret_cast<LRESULT>(uiBackgroundBrush);
+            }
+
+            case WM_DRAWITEM: {
+                auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+                if (item != nullptr && item->CtlType == ODT_BUTTON) {
+                    drawOwnerButton(*item);
+                    return TRUE;
+                }
+                break;
+            }
 
             case WM_PAINT:
                 paint();
@@ -477,7 +535,7 @@ private:
                             ? L"Pre-output diagnosis saved; endpoint loopback unavailable"
                             : L"Automatic diagnosis file save failed");
                 } else if (audioPrimed.exchange(false)) {
-                    setStatus(L"Audio ready  |  Windows waveOut 48 kHz stereo");
+                    setAudioReadyStatus();
                 }
                 return 0;
 
@@ -507,7 +565,13 @@ private:
         controls.dwICC = ICC_BAR_CLASSES;
         InitCommonControlsEx(&controls);
 
-        HFONT font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        uiBackgroundBrush = CreateSolidBrush(RGB(22, 25, 31));
+        uiControlBrush = CreateSolidBrush(RGB(36, 43, 53));
+        uiFont = CreateFontW(-16, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        HFONT font = uiFont != nullptr
+            ? uiFont : reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 
         auto makeChild = [&](DWORD exStyle, const wchar_t* className,
                              const wchar_t* text, DWORD style,
@@ -522,23 +586,38 @@ private:
             return child;
         };
 
-        makeChild(0, L"STATIC", L"MIDI INPUT", SS_LEFT, 24, 28, 105, 24, 2100);
+        makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 20, 100, 24, 2103);
+        audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+            130, 16, 430, 240, kAudioDeviceComboId);
+        makeChild(0, L"STATIC", L"BUFFER", SS_LEFT, 578, 20, 58, 24, 2109);
+        audioBufferCombo = makeChild(0, WC_COMBOBOXW, L"",
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+            640, 16, 130, 220, kAudioBufferComboId);
+        audioApplyButton = makeChild(0, L"BUTTON", L"APPLY",
+            BS_OWNERDRAW | WS_TABSTOP, 785, 16, 88, 28, kAudioApplyButtonId);
+        audioRefreshButton = makeChild(0, L"BUTTON", L"REFRESH",
+            BS_OWNERDRAW | WS_TABSTOP, 884, 16, 86, 28, kAudioRefreshButtonId);
+        statusLabel = makeChild(0, L"STATIC", L"Opening Windows audio output...",
+            SS_LEFT, 24, 51, 1000, 22, 2114);
+
+        makeChild(0, L"STATIC", L"MIDI INPUT", SS_LEFT, 24, 82, 100, 24, 2100);
         midiCombo = makeChild(0, WC_COMBOBOXW, L"",
-            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
-            130, 22, 330, 220, 2101);
-        statusLabel = makeChild(0, L"STATIC", L"Starting audio output...",
-            SS_LEFT, 485, 27, 590, 24, 2102);
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+            130, 76, 330, 220, 2101);
+        midiStatusLabel = makeChild(0, L"STATIC", L"On-screen keyboard ready",
+            SS_LEFT, 485, 82, 500, 22, kMidiStatusLabelId);
 
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
             const int y = 190 + static_cast<int>(i) * 53;
             slider.valueLabel = makeChild(0, L"STATIC", L"",
-                SS_RIGHT, 1000, y, 70, 22, slider.controlId + 100);
-            makeChild(0, L"STATIC", slider.title, SS_LEFT, 690, y, 285, 22,
+                SS_RIGHT, 900, y, 70, 22, slider.controlId + 100);
+            makeChild(0, L"STATIC", slider.title, SS_LEFT, 650, y, 240, 22,
                 slider.controlId + 200);
             slider.track = makeChild(0, TRACKBAR_CLASSW, L"",
                 TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                690, y + 22, 380, 29, slider.controlId);
+                650, y + 22, 320, 29, slider.controlId);
             SendMessageW(slider.track, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
             SendMessageW(slider.track, TBM_SETPOS, TRUE, slider.defaultValue);
             SendMessageW(slider.track, TBM_SETLINESIZE, 0, 1);
@@ -549,25 +628,25 @@ private:
         }
 
         makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
-            690, 463, 150, 22, 2204);
+            650, 463, 150, 22, 2204);
         sustainValueLabel = makeChild(0, L"STATIC", L"0%",
-            SS_RIGHT, 890, 463, 50, 22, 2205);
+            SS_RIGHT, 830, 463, 50, 22, 2205);
         sustainTrack = makeChild(0, TRACKBAR_CLASSW, L"",
             TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-            690, 484, 195, 28, 2201);
+            650, 484, 180, 28, 2201);
         SendMessageW(sustainTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendMessageW(sustainTrack, TBM_SETPOS, TRUE, 0);
         SendMessageW(sustainTrack, TBM_SETLINESIZE, 0, 1);
         SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 955, 466, 130, 28, 2202);
-        diagnosticButton = makeChild(0, L"BUTTON", L"Run Automatic Diagnosis",
-            BS_PUSHBUTTON | WS_TABSTOP, 24, 198, 255, 36,
+            BS_AUTOCHECKBOX | WS_TABSTOP, 850, 466, 110, 28, 2202);
+        diagnosticButton = makeChild(0, L"BUTTON", L"RUN AUTOMATIC DIAGNOSIS",
+            BS_OWNERDRAW | WS_TABSTOP, 24, 218, 290, 38,
             kAutomaticDiagnosticButtonId);
         makeChild(0, L"STATIC", L"12-second low / mid / high, chords, 64-voice stress and release tails",
-            SS_LEFT, 24, 242, 600, 24, 2207);
+            SS_LEFT, 24, 266, 600, 24, 2207);
         makeChild(0, L"STATIC", L"Close other audio apps for a clean endpoint loopback recording.",
-            SS_LEFT, 24, 269, 560, 24, 2208);
+            SS_LEFT, 24, 292, 560, 24, 2208);
 
         SetFocus(hwnd);
     }
@@ -575,6 +654,60 @@ private:
     void setStatus(const wchar_t* text) {
         if (statusLabel != nullptr)
             SetWindowTextW(statusLabel, text);
+    }
+
+    void setMidiStatus(const wchar_t* text) {
+        if (midiStatusLabel != nullptr)
+            SetWindowTextW(midiStatusLabel, text);
+    }
+
+    void setAudioReadyStatus() {
+        wchar_t text[320] {};
+        const double periodMs = 1000.0 * double(audioFramesPerBuffer) / kAudioRate;
+        swprintf_s(text, L"READY  |  %ls  |  48 kHz stereo  |  %d frames  |  %.2f ms",
+                   audioDeviceName.c_str(), audioFramesPerBuffer, periodMs);
+        setStatus(text);
+    }
+
+    void drawOwnerButton(const DRAWITEMSTRUCT& item) {
+        const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+        const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+        const UINT id = static_cast<UINT>(item.CtlID);
+        COLORREF fill = id == kAutomaticDiagnosticButtonId
+            ? RGB(38, 126, 116) : id == kAudioApplyButtonId
+                ? RGB(49, 119, 190) : RGB(57, 68, 82);
+        if (pressed)
+            fill = RGB(34, 82, 120);
+        if (disabled)
+            fill = RGB(61, 67, 75);
+
+        HBRUSH brush = CreateSolidBrush(fill);
+        HPEN pen = CreatePen(PS_SOLID, 1, fill);
+        HGDIOBJ oldBrush = SelectObject(item.hDC, brush);
+        HGDIOBJ oldPen = SelectObject(item.hDC, pen);
+        RoundRect(item.hDC, item.rcItem.left, item.rcItem.top,
+                  item.rcItem.right, item.rcItem.bottom, 9, 9);
+        SelectObject(item.hDC, oldBrush);
+        SelectObject(item.hDC, oldPen);
+        DeleteObject(brush);
+        DeleteObject(pen);
+
+        wchar_t caption[128] {};
+        GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
+        SetBkMode(item.hDC, TRANSPARENT);
+        SetTextColor(item.hDC, disabled ? RGB(160, 166, 174) : RGB(249, 251, 253));
+        HGDIOBJ oldFont = nullptr;
+        if (uiFont != nullptr)
+            oldFont = SelectObject(item.hDC, uiFont);
+        RECT textRect = item.rcItem;
+        DrawTextW(item.hDC, caption, -1, &textRect,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (oldFont != nullptr)
+            SelectObject(item.hDC, oldFont);
+        if ((item.itemState & ODS_FOCUS) != 0) {
+            InflateRect(&textRect, -5, -5);
+            DrawFocusRect(item.hDC, &textRect);
+        }
     }
 
     void updateSliderLabel(Slider& slider) {
@@ -625,7 +758,14 @@ private:
         if (automaticDiagnosticLockout.load(std::memory_order_acquire) &&
             id != kAutomaticDiagnosticButtonId)
             return;
-        if (id == 2101 && notification == CBN_SELCHANGE) {
+        if ((id == kAudioDeviceComboId || id == kAudioBufferComboId) &&
+            notification == CBN_SELCHANGE) {
+            setStatus(L"Audio selection changed  |  Press APPLY to restart the output safely");
+        } else if (id == kAudioApplyButtonId && notification == BN_CLICKED) {
+            applyAudioSettings();
+        } else if (id == kAudioRefreshButtonId && notification == BN_CLICKED) {
+            refreshAudioDevices();
+        } else if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
         } else if (id == 2202 && notification == BN_CLICKED) {
             const bool down = SendMessageW(softCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -633,6 +773,133 @@ private:
         } else if (id == kAutomaticDiagnosticButtonId && notification == BN_CLICKED) {
             startAutomaticDiagnostic();
         }
+    }
+
+    void refreshAudioDevices() {
+        if (audioDeviceCombo == nullptr)
+            return;
+
+        SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
+        audioDeviceIds.clear();
+        audioDeviceNames.clear();
+
+        const auto addDevice = [this](const wchar_t* name, UINT deviceId) {
+            const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
+                                               reinterpret_cast<LPARAM>(name));
+            if (item == CB_ERR || item == CB_ERRSPACE)
+                return;
+            SendMessageW(audioDeviceCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                         static_cast<LPARAM>(static_cast<UINT_PTR>(deviceId)));
+            audioDeviceIds.push_back(deviceId);
+            audioDeviceNames.emplace_back(name);
+        };
+
+        addDevice(L"Default Windows output", WAVE_MAPPER);
+        const UINT count = waveOutGetNumDevs();
+        for (UINT i = 0; i < count; ++i) {
+            WAVEOUTCAPSW caps {};
+            if (waveOutGetDevCapsW(static_cast<UINT_PTR>(i), &caps, sizeof(caps))
+                != MMSYSERR_NOERROR)
+                continue;
+            addDevice(caps.szPname, i);
+        }
+
+        LRESULT selection = CB_ERR;
+        for (size_t i = 0; i < audioDeviceIds.size(); ++i) {
+            if (audioDeviceIds[i] == audioDeviceId) {
+                selection = static_cast<LRESULT>(i);
+                break;
+            }
+        }
+        const bool selectedDeviceFound = selection != CB_ERR;
+        if (!selectedDeviceFound)
+            selection = 0;
+        SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
+
+        if (audioBufferCombo != nullptr) {
+            SendMessageW(audioBufferCombo, CB_RESETCONTENT, 0, 0);
+            LRESULT bufferSelection = CB_ERR;
+            for (size_t i = 0; i < kAudioBufferOptions.size(); ++i) {
+                const int frames = kAudioBufferOptions[i];
+                wchar_t label[64] {};
+                const double periodMs = 1000.0 * double(frames) / kAudioRate;
+                swprintf_s(label, L"%d frames  (%.2f ms)", frames, periodMs);
+                const LRESULT item = SendMessageW(audioBufferCombo, CB_ADDSTRING, 0,
+                                                    reinterpret_cast<LPARAM>(label));
+                if (item == CB_ERR || item == CB_ERRSPACE)
+                    continue;
+                SendMessageW(audioBufferCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                             static_cast<LPARAM>(frames));
+                if (frames == audioFramesPerBuffer)
+                    bufferSelection = item;
+            }
+            if (bufferSelection == CB_ERR)
+                bufferSelection = 2;
+            SendMessageW(audioBufferCombo, CB_SETCURSEL,
+                         static_cast<WPARAM>(bufferSelection), 0);
+        }
+
+        if (selectedDeviceFound)
+            setStatus(L"Audio device list refreshed  |  Choose an output and press APPLY");
+        else
+            setStatus(L"Previous audio output is unavailable  |  Choose another device and press APPLY");
+    }
+
+    void applyAudioSettings() {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
+
+        const LRESULT deviceSelection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
+        const LRESULT bufferSelection = SendMessageW(audioBufferCombo, CB_GETCURSEL, 0, 0);
+        if (deviceSelection == CB_ERR || bufferSelection == CB_ERR) {
+            setStatus(L"Choose an audio output device and buffer size first");
+            return;
+        }
+
+        const LRESULT rawDevice = SendMessageW(
+            audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(deviceSelection), 0);
+        const LRESULT rawFrames = SendMessageW(
+            audioBufferCombo, CB_GETITEMDATA, static_cast<WPARAM>(bufferSelection), 0);
+        if (rawDevice == CB_ERR || rawFrames == CB_ERR) {
+            setStatus(L"The selected audio setting is invalid");
+            return;
+        }
+
+        const UINT requestedDevice = static_cast<UINT>(static_cast<UINT_PTR>(rawDevice));
+        const int requestedFrames = static_cast<int>(rawFrames);
+        if (requestedFrames < kMinimumAudioFrames ||
+            requestedFrames > kMaximumAudioFrames ||
+            std::find(kAudioBufferOptions.begin(), kAudioBufferOptions.end(), requestedFrames)
+                == kAudioBufferOptions.end()) {
+            setStatus(L"The selected audio buffer size is unsupported");
+            return;
+        }
+
+        const size_t nameIndex = static_cast<size_t>(deviceSelection);
+        const std::wstring requestedName = nameIndex < audioDeviceNames.size()
+            ? audioDeviceNames[nameIndex] : L"Default Windows output";
+        if (requestedDevice == audioDeviceId && requestedFrames == audioFramesPerBuffer) {
+            setAudioReadyStatus();
+            return;
+        }
+
+        setStatus(L"Applying audio settings  |  Releasing voices and restarting the output");
+        releaseAllNotes();
+        stopAudio();
+        commands.clear();
+        audioDeviceId = requestedDevice;
+        audioDeviceName = requestedName;
+        audioFramesPerBuffer = requestedFrames;
+        renderer->prepare(kAudioRate);
+
+        const int sustainValue = sustainTrack != nullptr
+            ? static_cast<int>(SendMessageW(sustainTrack, TBM_GETPOS, 0, 0)) : 0;
+        const bool softDown = softCheck != nullptr &&
+            SendMessageW(softCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        commands.push({kControlChange, 0, 64,
+                       static_cast<int>(std::lround(sustainValue * 127.0 / 100.0)), 0.0f});
+        commands.push({kControlChange, 0, 67, softDown ? 127 : 0, 0.0f});
+        startAudio();
     }
 
     void refreshMidiDevices() {
@@ -659,7 +926,7 @@ private:
             changeMidiDevice();
         } else {
             SendMessageW(midiCombo, CB_SETCURSEL, 0, 0);
-            setStatus(L"Audio ready  |  No MIDI input device found");
+            setMidiStatus(L"No MIDI input device found  |  On-screen and computer keyboard ready");
         }
     }
 
@@ -667,7 +934,7 @@ private:
         stopMidi();
         const LRESULT selection = SendMessageW(midiCombo, CB_GETCURSEL, 0, 0);
         if (selection <= 0) {
-            setStatus(L"Audio ready  |  Use the on-screen or computer keyboard");
+            setMidiStatus(L"No MIDI input selected  |  On-screen and computer keyboard ready");
             return;
         }
 
@@ -745,7 +1012,7 @@ private:
         format.nAvgBytesPerSec = kAudioRate * format.nBlockAlign;
         format.cbSize = 0;
 
-        const MMRESULT openResult = waveOutOpen(&waveOut, WAVE_MAPPER, &format,
+        const MMRESULT openResult = waveOutOpen(&waveOut, audioDeviceId, &format,
             reinterpret_cast<DWORD_PTR>(waveOutCallback),
             reinterpret_cast<DWORD_PTR>(this), CALLBACK_FUNCTION);
         if (openResult != MMSYSERR_NOERROR) {
@@ -768,7 +1035,7 @@ private:
             // dispatch never needs to linearly scan the three prepared headers.
             buffer.header.dwUser = static_cast<DWORD_PTR>(i);
             buffer.header.lpData = reinterpret_cast<LPSTR>(buffer.samples.data());
-            buffer.header.dwBufferLength = static_cast<DWORD>(sizeof(buffer.samples));
+            buffer.header.dwBufferLength = static_cast<DWORD>(audioFramesPerBuffer * 4);
             const MMRESULT prepareResult = waveOutPrepareHeader(
                 waveOut, &buffer.header, sizeof(buffer.header));
             if (prepareResult != MMSYSERR_NOERROR) {
@@ -791,7 +1058,11 @@ private:
             setStatus(L"Could not start Windows audio render worker");
             return;
         }
-        setStatus(L"Audio starting  |  Windows waveOut 48 kHz stereo");
+        wchar_t opening[256] {};
+        swprintf_s(opening, L"Opening  |  %ls  |  %d frames / %.2f ms",
+                   audioDeviceName.c_str(), audioFramesPerBuffer,
+                   1000.0 * double(audioFramesPerBuffer) / kAudioRate);
+        setStatus(opening);
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
@@ -880,7 +1151,7 @@ private:
             if (performanceFrequency.QuadPart > 0) {
                 const double periodTicks =
                     double(performanceFrequency.QuadPart) *
-                    double(kAudioFrames) / double(kAudioRate);
+                    double(audioFramesPerBuffer) / double(kAudioRate);
                 if (double(latency) > periodTicks)
                     refillLatencyOverPeriodCount.fetch_add(1, std::memory_order_relaxed);
             }
@@ -904,10 +1175,14 @@ private:
         return true;
     }
 
-    void applyAutomaticDiagnosticEvents() {
-        // Events are placed on 512-frame boundaries and consumed by the same
-        // renderer command queue used by MIDI/UI input.
-        switch (automaticDiagnosticBlockIndex) {
+    void applyAutomaticDiagnosticEvents(std::uint32_t frameOffset) {
+        // Events keep their target sample times while dispatch is quantized to
+        // the first selected output-buffer boundary after each target.
+        while (automaticDiagnosticNextEvent < kAutomaticDiagnosticTargetFrames.size() &&
+               frameOffset >= kAutomaticDiagnosticTargetFrames[automaticDiagnosticNextEvent]) {
+            const std::size_t event = automaticDiagnosticNextEvent;
+            automaticDiagnosticEventActualFrames[event] = frameOffset;
+            switch (event) {
             case 0:
                 commands.push({kControlChange, 0, 64, 0, 0.0f});
                 commands.push({kControlChange, 0, 123, 0, 0.0f});
@@ -915,40 +1190,40 @@ private:
                 commands.push({kNoteOn, 0, 36, 92, 0.0f});
                 commands.push({kNoteOn, 0, 40, 88, 0.0f});
                 break;
-            case 45:
+            case 1:
                 commands.push({kNoteOff, 0, 33, 0, 0.0f});
                 commands.push({kNoteOff, 0, 36, 0, 0.0f});
                 commands.push({kNoteOff, 0, 40, 0, 0.0f});
                 break;
-            case 60:
+            case 2:
                 commands.push({kControlChange, 0, 64, 127, 0.0f});
                 commands.push({kNoteOn, 0, 57, 92, 0.0f});
                 commands.push({kNoteOn, 0, 60, 96, 0.0f});
                 commands.push({kNoteOn, 0, 64, 90, 0.0f});
                 commands.push({kNoteOn, 0, 67, 88, 0.0f});
                 break;
-            case 105:
+            case 3:
                 commands.push({kNoteOff, 0, 57, 0, 0.0f});
                 commands.push({kNoteOff, 0, 60, 0, 0.0f});
                 commands.push({kNoteOff, 0, 64, 0, 0.0f});
                 commands.push({kNoteOff, 0, 67, 0, 0.0f});
                 break;
-            case 135:
+            case 4:
                 commands.push({kControlChange, 0, 64, 0, 0.0f});
                 break;
-            case 165:
+            case 5:
                 commands.push({kNoteOn, 0, 81, 88, 0.0f});
                 commands.push({kNoteOn, 0, 84, 92, 0.0f});
                 commands.push({kNoteOn, 0, 88, 90, 0.0f});
                 commands.push({kNoteOn, 0, 91, 86, 0.0f});
                 break;
-            case 210:
+            case 6:
                 commands.push({kNoteOff, 0, 81, 0, 0.0f});
                 commands.push({kNoteOff, 0, 84, 0, 0.0f});
                 commands.push({kNoteOff, 0, 88, 0, 0.0f});
                 commands.push({kNoteOff, 0, 91, 0, 0.0f});
                 break;
-            case 240:
+            case 7:
                 commands.push({kControlChange, 0, 64, 127, 0.0f});
                 commands.push({kNoteOn, 0, 36, 92, 0.0f});
                 commands.push({kNoteOn, 0, 48, 88, 0.0f});
@@ -956,23 +1231,23 @@ private:
                 commands.push({kNoteOn, 0, 72, 92, 0.0f});
                 commands.push({kNoteOn, 0, 84, 86, 0.0f});
                 break;
-            case 300:
+            case 8:
                 commands.push({kNoteOff, 0, 36, 0, 0.0f});
                 commands.push({kNoteOff, 0, 48, 0, 0.0f});
                 commands.push({kNoteOff, 0, 60, 0, 0.0f});
                 commands.push({kNoteOff, 0, 72, 0, 0.0f});
                 commands.push({kNoteOff, 0, 84, 0, 0.0f});
                 break;
-            case 336:
+            case 9:
                 commands.push({kControlChange, 0, 64, 0, 0.0f});
                 break;
-            case 390:
+            case 10:
                 commands.push({kNoteOn, 0, 69, 104, 0.0f});
                 break;
-            case 435:
+            case 11:
                 commands.push({kNoteOff, 0, 69, 0, 0.0f});
                 break;
-            case 540:
+            case 12:
                 // True 64-note stress chord spanning the full measured keyboard.
                 // Four notes are distributed over each of the 16 MIDI channels;
                 // sustain is engaged on every channel so the entire 64-voice tail
@@ -986,25 +1261,35 @@ private:
                     commands.push({kNoteOn, channel, note, velocity, 0.0f});
                 }
                 break;
-            case 630:
+            case 13:
                 for (int note = 21; note <= 84; ++note) {
                     const int voiceIndex = note - 21;
                     const int channel = voiceIndex & 15;
                     commands.push({kNoteOff, channel, note, 0, 0.0f});
                 }
                 break;
-            case 660:
+            case 14:
                 for (int channel = 0; channel < 16; ++channel)
                     commands.push({kControlChange, channel, 64, 0, 0.0f});
                 break;
             default:
                 break;
+            }
+            ++automaticDiagnosticNextEvent;
         }
     }
 
     void setDiagnosticControlsEnabled(bool enabled) {
         if (midiCombo != nullptr)
             EnableWindow(midiCombo, enabled);
+        if (audioDeviceCombo != nullptr)
+            EnableWindow(audioDeviceCombo, enabled);
+        if (audioBufferCombo != nullptr)
+            EnableWindow(audioBufferCombo, enabled);
+        if (audioApplyButton != nullptr)
+            EnableWindow(audioApplyButton, enabled);
+        if (audioRefreshButton != nullptr)
+            EnableWindow(audioRefreshButton, enabled);
         for (const auto& slider : sliderData) {
             if (slider.track != nullptr)
                 EnableWindow(slider.track, enabled);
@@ -1029,7 +1314,11 @@ private:
             // Allocate the complete 12-second capture on the UI thread. The
             // render worker only copies into this fixed buffer; it never allocates
             // or performs file I/O.
-            automaticDiagnosticPcm.assign(kAutomaticDiagnosticFrames * 2, 0);
+            automaticDiagnosticPcm.assign(static_cast<std::size_t>(kAutomaticDiagnosticFrames) * 2, 0);
+            const size_t tickCount =
+                (static_cast<size_t>(kAutomaticDiagnosticFrames) + audioFramesPerBuffer - 1)
+                / static_cast<size_t>(audioFramesPerBuffer);
+            automaticDiagnosticRenderTicks.assign(tickCount, 0);
         } catch (...) {
             setStatus(L"Could not allocate automatic diagnosis capture buffer");
             return;
@@ -1040,7 +1329,10 @@ private:
         automaticDiagnosticLockout.store(true, std::memory_order_release);
         setDiagnosticControlsEnabled(false);
         automaticDiagnosticBlockIndex = 0;
-        automaticDiagnosticRenderTicks.fill(0);
+        automaticDiagnosticNextEvent = 0;
+        automaticDiagnosticEventActualFrames.fill(UINT32_MAX);
+        std::fill(automaticDiagnosticRenderTicks.begin(),
+                  automaticDiagnosticRenderTicks.end(), 0);
         automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
         automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
         automaticDiagnosticLoopbackSaved = false;
@@ -1172,7 +1464,11 @@ private:
             return false;
         csv << "metric,value,unit,notes\n";
         csv << "sample_rate_hz," << kAudioRate << ",Hz,\n";
-        csv << "frames_per_waveout_buffer," << kAudioFrames << ",frames,\n";
+        csv << "frames_per_waveout_buffer," << audioFramesPerBuffer << ",frames,\n";
+        csv << "buffer_period_ms," << std::fixed << std::setprecision(6)
+            << 1000.0 * double(audioFramesPerBuffer) / kAudioRate << ",ms,\n";
+        csv << "audio_device_id," << (audioDeviceId == WAVE_MAPPER
+            ? -1 : static_cast<long>(audioDeviceId)) << ",WinMM index (-1=default),\n";
         csv << "captured_frames," << frames << ",frames,\n";
         csv << "captured_duration_seconds," << std::fixed << std::setprecision(6)
             << double(frames) / kAudioRate << ",seconds,\n";
@@ -1211,51 +1507,65 @@ private:
         csv << "wasapi_loopback_wav_file,"
             << (automaticDiagnosticLoopbackSaved ? "AudioEndpointLoopback.wav" : "unavailable")
             << ",file,\n";
-        csv << "sequence_block,time_seconds,action,notes\n";
-        csv << "0,0.000000,note_on,low register chord: MIDI 33 36 40\n";
-        csv << "45,0.480000,note_off,low register chord release\n";
-        csv << "60,0.640000,sustain_on_and_note_on,mid register chord: MIDI 57 60 64 67\n";
-        csv << "105,1.120000,note_off,mid chord held by sustain\n";
-        csv << "135,1.440000,sustain_off,mid chord release tail\n";
-        csv << "165,1.760000,note_on,high register chord: MIDI 81 84 88 91\n";
-        csv << "210,2.240000,note_off,high register chord release\n";
-        csv << "240,2.560000,sustain_on_and_note_on,wide register chord: MIDI 36 48 60 72 84\n";
-        csv << "300,3.200000,note_off,wide chord held by sustain\n";
-        csv << "336,3.584000,sustain_off,wide chord release tail\n";
-        csv << "390,4.160000,note_on,single mid-high note: MIDI 69\n";
-        csv << "435,4.640000,note_off,final note release; remaining capture is reverb and decay tail\n";
-        csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\n";
-        csv << "630,6.720000,note_off,64-voice stress chord released while sustain is held\n";
-        csv << "660,7.040000,sustain_off,64-voice stress chord release tail\n";
-        csv << "1125,12.000000,capture_end,full capture length\n";
+        csv << "event_index,target_frame,actual_frame,target_time_seconds,actual_time_seconds,action,notes\n";
+        const std::array<const char*, 15> eventActions = {{
+            "note_on", "note_off", "sustain_on_and_note_on", "note_off",
+            "sustain_off", "note_on", "note_off", "sustain_on_and_note_on",
+            "note_off", "sustain_off", "note_on", "note_off",
+            "sustain_on_and_note_on", "note_off", "sustain_off"
+        }};
+        const std::array<const char*, 15> eventNotes = {{
+            "low register chord MIDI 33 36 40", "low chord release",
+            "mid register chord MIDI 57 60 64 67", "mid chord held by sustain",
+            "mid chord release tail", "high register chord MIDI 81 84 88 91",
+            "high chord release", "wide register chord MIDI 36 48 60 72 84",
+            "wide chord held by sustain", "wide chord release tail",
+            "single mid-high note MIDI 69", "final note release",
+            "64-voice chromatic chord MIDI 21-84 across 16 channels",
+            "64-voice chord note-off while sustain is held",
+            "64-voice sustain release"
+        }};
+        for (std::size_t i = 0; i < kAutomaticDiagnosticTargetFrames.size(); ++i) {
+            const std::uint32_t targetFrame = kAutomaticDiagnosticTargetFrames[i];
+            const std::uint32_t actualFrame = automaticDiagnosticEventActualFrames[i];
+            csv << i << ',' << targetFrame << ',';
+            if (actualFrame == UINT32_MAX)
+                csv << -1 << ',' << double(targetFrame) / kAudioRate << ",-1,";
+            else
+                csv << actualFrame << ',' << double(targetFrame) / kAudioRate << ','
+                    << double(actualFrame) / kAudioRate << ',';
+            csv << eventActions[i] << ',' << eventNotes[i] << '\n';
+        }
+        csv << kAutomaticDiagnosticTargetFrames.size() << ','
+            << kAutomaticDiagnosticFrames << ',' << kAutomaticDiagnosticFrames
+            << ",12.000000,12.000000,capture_end,full 12-second capture\n";
 
         csv << "\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"
                "nonzero_sample_percent,render_p95_ms,render_max_ms\n";
         struct DiagnosticSegment {
             const char* name;
-            std::uint32_t firstBlock;
-            std::uint32_t lastBlock;
+            std::uint32_t firstFrame;
+            std::uint32_t lastFrame;
         };
         const std::array<DiagnosticSegment, 10> segments {{
-            {"low_chord_held", 0, 45},
-            {"low_chord_release", 45, 60},
-            {"mid_chord_sustain", 60, 105},
-            {"mid_chord_release", 105, 135},
-            {"high_chord", 165, 210},
-            {"wide_chord_sustain", 240, 300},
-            {"wide_chord_release", 300, 336},
-            {"single_note_tail", 390, 480},
-            {"64_voice_sustain_held", 540, 630},
-            {"64_voice_release_tail", 630, kAutomaticDiagnosticBlocks}
+            {"low_chord_held", 0u * kAudioFrames, 45u * kAudioFrames},
+            {"low_chord_release", 45u * kAudioFrames, 60u * kAudioFrames},
+            {"mid_chord_sustain", 60u * kAudioFrames, 105u * kAudioFrames},
+            {"mid_chord_release", 105u * kAudioFrames, 135u * kAudioFrames},
+            {"high_chord", 165u * kAudioFrames, 210u * kAudioFrames},
+            {"wide_chord_sustain", 240u * kAudioFrames, 300u * kAudioFrames},
+            {"wide_chord_release", 300u * kAudioFrames, 336u * kAudioFrames},
+            {"single_note_tail", 390u * kAudioFrames, 480u * kAudioFrames},
+            {"64_voice_sustain_held", 540u * kAudioFrames, 630u * kAudioFrames},
+            {"64_voice_release_tail", 630u * kAudioFrames, kAutomaticDiagnosticFrames}
         }};
         const double qpcFrequency = performanceFrequency.QuadPart > 0
             ? static_cast<double>(performanceFrequency.QuadPart) : 0.0;
         for (const auto& segment : segments) {
             const std::size_t firstSample =
-                static_cast<std::size_t>(segment.firstBlock) * kAudioFrames * 2;
+                static_cast<std::size_t>(segment.firstFrame) * 2;
             const std::size_t sampleCount =
-                static_cast<std::size_t>(segment.lastBlock - segment.firstBlock)
-                * kAudioFrames * 2;
+                static_cast<std::size_t>(segment.lastFrame - segment.firstFrame) * 2;
             const std::size_t endSample = firstSample + sampleCount;
             if (sampleCount == 0 || endSample > automaticDiagnosticPcm.size())
                 continue;
@@ -1278,9 +1588,14 @@ private:
                 100.0 * static_cast<double>(nonzeroSamples) / static_cast<double>(sampleCount);
 
             std::vector<std::uint64_t> renderTicks;
-            renderTicks.reserve(segment.lastBlock - segment.firstBlock);
-            for (std::uint32_t block = segment.firstBlock;
-                 block < segment.lastBlock; ++block) {
+            const std::size_t firstBlock =
+                static_cast<std::size_t>(segment.firstFrame) / audioFramesPerBuffer;
+            const std::size_t lastBlock = std::min(
+                automaticDiagnosticRenderTicks.size(),
+                (static_cast<std::size_t>(segment.lastFrame) + audioFramesPerBuffer - 1)
+                    / audioFramesPerBuffer);
+            renderTicks.reserve(lastBlock - firstBlock);
+            for (std::size_t block = firstBlock; block < lastBlock; ++block) {
                 const std::uint64_t ticks = automaticDiagnosticRenderTicks[block];
                 if (ticks != 0)
                     renderTicks.push_back(ticks);
@@ -1315,44 +1630,50 @@ private:
             !audioRunning.load(std::memory_order_acquire))
             return false;
 
+        auto& buffer = audioBuffers[index];
         const bool captureDiagnostic =
             automaticDiagnosticActive.load(std::memory_order_acquire);
+        const std::uint32_t frameOffset = captureDiagnostic
+            ? automaticDiagnosticCapturedFrames.load(std::memory_order_relaxed) : 0u;
         if (captureDiagnostic)
-            applyAutomaticDiagnosticEvents();
+            applyAutomaticDiagnosticEvents(frameOffset);
 
         LARGE_INTEGER begin {};
         LARGE_INTEGER end {};
         QueryPerformanceCounter(&begin);
-        renderer->renderPcm16(audioBuffers[index].samples.data(), kAudioFrames);
+        renderer->renderPcm16(buffer.samples.data(), audioFramesPerBuffer);
         QueryPerformanceCounter(&end);
+        buffer.header.dwBufferLength = static_cast<DWORD>(audioFramesPerBuffer * 4);
+
+        std::uint64_t renderTicks = 0;
         if (end.QuadPart >= begin.QuadPart) {
-            const auto renderTicks =
-                static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart);
+            renderTicks = static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart);
             recordWorkerRenderDuration(renderTicks);
-            if (captureDiagnostic &&
-                automaticDiagnosticBlockIndex < kAutomaticDiagnosticBlocks)
-                automaticDiagnosticRenderTicks[automaticDiagnosticBlockIndex] = renderTicks;
         }
 
         if (captureDiagnostic) {
-            const std::size_t frameOffset =
-                static_cast<std::size_t>(automaticDiagnosticBlockIndex) * kAudioFrames;
-            const std::size_t sampleOffset = frameOffset * 2;
-            const std::size_t sampleCount = static_cast<std::size_t>(kAudioFrames) * 2;
-            if (sampleOffset + sampleCount <= automaticDiagnosticPcm.size()) {
-                std::copy_n(audioBuffers[index].samples.data(), sampleCount,
-                            automaticDiagnosticPcm.data() + sampleOffset);
-                automaticDiagnosticCapturedFrames.store(
-                    static_cast<std::uint32_t>(frameOffset + kAudioFrames),
-                    std::memory_order_release);
-            } else {
+            const std::uint32_t remaining = kAutomaticDiagnosticFrames - frameOffset;
+            const std::uint32_t copiedFrames = std::min<std::uint32_t>(
+                static_cast<std::uint32_t>(audioFramesPerBuffer), remaining);
+            const std::size_t sampleOffset = static_cast<std::size_t>(frameOffset) * 2;
+            const std::size_t sampleCount = static_cast<std::size_t>(copiedFrames) * 2;
+            if (sampleOffset + sampleCount > automaticDiagnosticPcm.size()) {
                 automaticDiagnosticActive.store(false, std::memory_order_release);
                 automaticDiagnosticFinished.store(true, std::memory_order_release);
+                audioError.store(MMSYSERR_ERROR, std::memory_order_release);
+                audioRunning.store(false, std::memory_order_release);
                 return false;
             }
 
+            std::copy_n(buffer.samples.data(), sampleCount,
+                        automaticDiagnosticPcm.data() + sampleOffset);
+            if (automaticDiagnosticBlockIndex < automaticDiagnosticRenderTicks.size())
+                automaticDiagnosticRenderTicks[automaticDiagnosticBlockIndex] = renderTicks;
             ++automaticDiagnosticBlockIndex;
-            if (automaticDiagnosticBlockIndex >= kAutomaticDiagnosticBlocks) {
+
+            const std::uint32_t captured = frameOffset + copiedFrames;
+            automaticDiagnosticCapturedFrames.store(captured, std::memory_order_release);
+            if (captured >= kAutomaticDiagnosticFrames) {
                 automaticDiagnosticActive.store(false, std::memory_order_release);
                 automaticDiagnosticFinished.store(true, std::memory_order_release);
             }
@@ -1565,10 +1886,12 @@ private:
             << ",text,CPUID brand string\n";
 
         const double bufferPeriodMs =
-            1000.0 * double(kAudioFrames) / double(kAudioRate);
+            1000.0 * double(audioFramesPerBuffer) / double(kAudioRate);
         metric("sample_rate_hz", kAudioRate, "Hz");
-        metric("frames_per_buffer", kAudioFrames, "frames");
+        metric("frames_per_buffer", audioFramesPerBuffer, "frames");
         metric("buffer_period_ms", bufferPeriodMs, "ms");
+        metric("audio_device_id", audioDeviceId == WAVE_MAPPER
+            ? -1.0 : static_cast<double>(audioDeviceId), "WinMM index (-1=default)");
         metric("winmm_wom_done_callback_count",
                double(callbackCount.load(std::memory_order_relaxed)), "count");
         metric("winmm_callback_timing_samples", double(callback.count), "count");
@@ -1696,7 +2019,7 @@ private:
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(238, 241, 245));
 
-        RECT heading {24, 78, 640, 116};
+        RECT heading {24, 111, 640, 149};
         HFONT large = CreateFontW(30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -1706,10 +2029,10 @@ private:
         DeleteObject(large);
 
         SetTextColor(dc, RGB(165, 176, 190));
-        RECT tagline {24, 113, 635, 151};
+        RECT tagline {24, 149, 635, 175};
         DrawTextW(dc, L"Measured piano engine  |  88-key range  |  48 kHz stereo",
                   -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT instructions {24, 145, 640, 178};
+        RECT instructions {24, 174, 640, 199};
         DrawTextW(dc, L"Click keys or use MIDI / computer keyboard. Space = full sustain.",
                   -1, &instructions, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -2123,13 +2446,26 @@ private:
     std::unique_ptr<PianoRenderer> renderer;
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
+    HWND audioDeviceCombo = nullptr;
+    HWND audioBufferCombo = nullptr;
+    HWND audioApplyButton = nullptr;
+    HWND audioRefreshButton = nullptr;
     HWND statusLabel = nullptr;
+    HWND midiStatusLabel = nullptr;
     HWND diagnosticButton = nullptr;
+    HFONT uiFont = nullptr;
+    HBRUSH uiBackgroundBrush = nullptr;
+    HBRUSH uiControlBrush = nullptr;
     HWND sustainTrack = nullptr;
     HWND sustainValueLabel = nullptr;
     HWND softCheck = nullptr;
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
+    UINT audioDeviceId = WAVE_MAPPER;
+    std::wstring audioDeviceName = L"Default Windows output";
+    int audioFramesPerBuffer = kAudioFrames;
+    std::vector<UINT> audioDeviceIds;
+    std::vector<std::wstring> audioDeviceNames;
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
     std::array<bool, kAudioBufferCount> audioBufferPrepared {};
     std::array<Slider, 5> sliderData {};
@@ -2155,7 +2491,10 @@ private:
     bool automaticDiagnosticLoopbackSaved = false;
     std::atomic<bool> automaticDiagnosticFinished {false};
     std::atomic<std::uint32_t> automaticDiagnosticCapturedFrames {0};
-    std::array<std::uint64_t, kAutomaticDiagnosticBlocks> automaticDiagnosticRenderTicks {};
+    std::vector<std::uint64_t> automaticDiagnosticRenderTicks;
+    std::array<std::uint32_t, kAutomaticDiagnosticTargetFrames.size()>
+        automaticDiagnosticEventActualFrames {};
+    std::uint32_t automaticDiagnosticNextEvent = 0;
     std::uint32_t automaticDiagnosticBlockIndex = 0; // audio-worker owned while capture is active
 
     LARGE_INTEGER performanceFrequency {};

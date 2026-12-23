@@ -115,6 +115,38 @@ class PureSynthesisContractTests(unittest.TestCase):
             source,
         )
 
+
+    def test_standalone_audio_device_and_buffer_controls_reach_waveout(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("waveOutGetNumDevs()", source)
+        self.assertIn("waveOutGetDevCapsW(", source)
+        self.assertIn('addDevice(L"Default Windows output", WAVE_MAPPER)', source)
+        self.assertIn("waveOutOpen(&waveOut, audioDeviceId, &format", source)
+        self.assertIn("audioFramesPerBuffer = requestedFrames", source)
+        self.assertIn("renderer->renderPcm16(buffer.samples.data(), audioFramesPerBuffer)", source)
+        self.assertIn("buffer.header.dwBufferLength = static_cast<DWORD>(audioFramesPerBuffer * 4)", source)
+
+    def test_standalone_exposes_supported_buffer_sizes_and_restarts_safely(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("kAudioBufferOptions = {128, 256, 512, 1024}", source)
+        apply_start = source.index("void applyAudioSettings()")
+        apply_end = source.index("void refreshMidiDevices()", apply_start)
+        apply_body = source[apply_start:apply_end]
+        self.assertIn("stopAudio();", apply_body)
+        self.assertIn("commands.clear();", apply_body)
+        self.assertIn("renderer->prepare(kAudioRate);", apply_body)
+        self.assertIn("startAudio();", apply_body)
+        self.assertIn("EnableWindow(audioDeviceCombo, enabled)", source)
+        self.assertIn("EnableWindow(audioBufferCombo, enabled)", source)
+
+    def test_automatic_diagnostic_capture_is_independent_of_output_buffer_size(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("kAutomaticDiagnosticFrames = 12u * kAudioRate", source)
+        self.assertIn("automaticDiagnosticCapturedFrames.load(std::memory_order_relaxed)", source)
+        self.assertIn("std::min<std::uint32_t>(", source)
+        self.assertIn("automaticDiagnosticEventActualFrames[event] = frameOffset", source)
+        self.assertNotIn("kAutomaticDiagnosticBlocks", source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"

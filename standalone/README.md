@@ -17,13 +17,15 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
 
-Audio output uses the Windows waveOut device at 48 kHz stereo. The standalone uses a dedicated render worker and requests MMCSS "Pro Audio" scheduling where Windows allows it. Select the desired output device as the Windows default before launching the app.
+Audio output uses Windows waveOut at 48 kHz stereo. In the **AUDIO OUTPUT** row, select **Default Windows output** or a listed Windows playback device, choose a buffer size, and press **APPLY**. The app closes and reopens the WinMM stream, clears old voices, and resumes with the selected configuration. **REFRESH** re-enumerates Windows output devices after connecting, disconnecting or enabling an endpoint.
+
+Supported output buffers are 128, 256, 512 and 1024 frames. At 48 kHz, these represent approximately 2.67, 5.33, 10.67 and 21.33 ms per buffer. Smaller buffers reduce buffering latency but give the CPU and driver less time to complete each refill; 256 or 512 frames are good starting points. Three buffers remain queued, and the render worker requests MMCSS "Pro Audio" scheduling where Windows allows it. The selected output device index and frame count are recorded in `AudioDiagnostics.csv` and `AudioAutoTest.csv`.
 
 This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support for the YMM register state. The standalone checks these features before creating the audio engine and displays an error rather than risking an illegal-instruction crash. The VST3 checks the same features during component initialization.
 
 ## Automatic diagnosis
 
-1. Set the Windows default output device before launching the standalone.
+1. Select the intended Windows output device and buffer size in AUDIO OUTPUT, then press APPLY before starting the test.
 2. Close other applications that may play sound. WASAPI endpoint loopback records the shared Windows audio-engine mix, not only this piano.
 3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then a 64-note chromatic stress chord spanning MIDI 21–84 across 16 MIDI channels, followed by its sustain release and long decay tail.
 4. Close the app after the test. This writes `AudioDiagnostics.csv` with live WinMM callback, render-worker, queue/refill and MMCSS measurements.
