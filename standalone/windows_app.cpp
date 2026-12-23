@@ -349,6 +349,7 @@ struct Slider {
     int controlId = 0;
     int parameterId = 0;
     const wchar_t* title = L"";
+    HWND titleLabel = nullptr;
     HWND track = nullptr;
     HWND valueLabel = nullptr;
     int defaultValue = 50;
@@ -361,11 +362,11 @@ public:
     App() : renderer(std::make_unique<PianoRenderer>(commands)) {
         QueryPerformanceFrequency(&performanceFrequency);
         sliderData = {{
-            {2001, kBrightness, L"Brightness", nullptr, nullptr, 50},
-            {2002, kWarmth, L"Warmth", nullptr, nullptr, 65},
-            {2003, kResonance, L"String Resonance", nullptr, nullptr, 50},
-            {2004, kRoom, L"Room", nullptr, nullptr, 45},
-            {2005, kOutput, L"Output", nullptr, nullptr, 80}
+            {2001, kBrightness, L"Brightness", nullptr, nullptr, nullptr, 50},
+            {2002, kWarmth, L"Warmth", nullptr, nullptr, nullptr, 65},
+            {2003, kResonance, L"String Resonance", nullptr, nullptr, nullptr, 50},
+            {2004, kRoom, L"Room", nullptr, nullptr, nullptr, 45},
+            {2005, kOutput, L"Output", nullptr, nullptr, nullptr, 80}
         }};
     }
 
@@ -430,6 +431,7 @@ private:
         switch (message) {
             case WM_CREATE:
                 initializeUi();
+                loadAudioSettings();
                 refreshAudioDevices();
                 renderer->prepare(kAudioRate);
                 startAudio();
@@ -546,6 +548,10 @@ private:
                 return 0;
             }
 
+            case WM_SIZE:
+                layoutControls();
+                return 0;
+
             case WM_DESTROY:
                 KillTimer(hwnd, 1);
                 releaseAllNotes();
@@ -586,11 +592,11 @@ private:
             return child;
         };
 
-        makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 20, 100, 24, 2103);
+        audioOutputLabel = makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 20, 100, 24, 2103);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
             130, 16, 430, 240, kAudioDeviceComboId);
-        makeChild(0, L"STATIC", L"BUFFER", SS_LEFT, 578, 20, 58, 24, 2109);
+        audioBufferLabel = makeChild(0, L"STATIC", L"BUFFER", SS_LEFT, 578, 20, 58, 24, 2109);
         audioBufferCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
             640, 16, 130, 220, kAudioBufferComboId);
@@ -613,8 +619,8 @@ private:
             const int y = 190 + static_cast<int>(i) * 53;
             slider.valueLabel = makeChild(0, L"STATIC", L"",
                 SS_RIGHT, 900, y, 70, 22, slider.controlId + 100);
-            makeChild(0, L"STATIC", slider.title, SS_LEFT, 650, y, 240, 22,
-                slider.controlId + 200);
+            slider.titleLabel = makeChild(0, L"STATIC", slider.title, SS_LEFT,
+                650, y, 240, 22, slider.controlId + 200);
             slider.track = makeChild(0, TRACKBAR_CLASSW, L"",
                 TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
                 650, y + 22, 320, 29, slider.controlId);
@@ -627,7 +633,7 @@ private:
                            slider.defaultValue / 100.0f});
         }
 
-        makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
+        sustainLabel = makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
             650, 463, 150, 22, 2204);
         sustainValueLabel = makeChild(0, L"STATIC", L"0%",
             SS_RIGHT, 830, 463, 50, 22, 2205);
@@ -648,7 +654,72 @@ private:
         makeChild(0, L"STATIC", L"Close other audio apps for a clean endpoint loopback recording.",
             SS_LEFT, 24, 292, 560, 24, 2208);
 
+        layoutControls();
         SetFocus(hwnd);
+    }
+
+    void layoutControls() {
+        if (hwnd == nullptr)
+            return;
+        RECT client {};
+        GetClientRect(hwnd, &client);
+        const int width = client.right - client.left;
+        if (width <= 0)
+            return;
+
+        const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        const int refreshWidth = 82;
+        const int applyWidth = 88;
+        const int gap = 10;
+        const int rightMargin = 24;
+        const int refreshX = std::max(820, width - rightMargin - refreshWidth);
+        const int applyX = refreshX - gap - applyWidth;
+        const int bufferX = applyX - gap - 130;
+        const int bufferLabelX = bufferX - 68;
+        const int deviceWidth = std::max(260, bufferLabelX - 12 - 130);
+
+        if (audioOutputLabel != nullptr)
+            SetWindowPos(audioOutputLabel, nullptr, 24, 20, 100, 24, flags);
+        if (audioDeviceCombo != nullptr)
+            SetWindowPos(audioDeviceCombo, nullptr, 130, 16, deviceWidth, 240, flags);
+        if (audioBufferLabel != nullptr)
+            SetWindowPos(audioBufferLabel, nullptr, bufferLabelX, 20, 58, 24, flags);
+        if (audioBufferCombo != nullptr)
+            SetWindowPos(audioBufferCombo, nullptr, bufferX, 16, 130, 220, flags);
+        if (audioApplyButton != nullptr)
+            SetWindowPos(audioApplyButton, nullptr, applyX, 16, applyWidth, 28, flags);
+        if (audioRefreshButton != nullptr)
+            SetWindowPos(audioRefreshButton, nullptr, refreshX, 16, refreshWidth, 28, flags);
+        if (statusLabel != nullptr)
+            SetWindowPos(statusLabel, nullptr, 24, 51, std::max(200, width - 48), 22, flags);
+        if (midiStatusLabel != nullptr)
+            SetWindowPos(midiStatusLabel, nullptr, 485, 82, std::max(180, width - 509), 22, flags);
+
+        const int panelLeft = std::max(620, width - 470);
+        const int panelWidth = std::max(300, width - rightMargin - panelLeft);
+        for (size_t i = 0; i < sliderData.size(); ++i) {
+            Slider& slider = sliderData[i];
+            const int y = 190 + static_cast<int>(i) * 53;
+            if (slider.titleLabel != nullptr)
+                SetWindowPos(slider.titleLabel, nullptr, panelLeft, y,
+                             std::max(120, panelWidth - 78), 22, flags);
+            if (slider.valueLabel != nullptr)
+                SetWindowPos(slider.valueLabel, nullptr, panelLeft + panelWidth - 70,
+                             y, 70, 22, flags);
+            if (slider.track != nullptr)
+                SetWindowPos(slider.track, nullptr, panelLeft, y + 22, panelWidth, 29, flags);
+        }
+        if (sustainLabel != nullptr)
+            SetWindowPos(sustainLabel, nullptr, panelLeft, 463, 150, 22, flags);
+        if (sustainValueLabel != nullptr)
+            SetWindowPos(sustainValueLabel, nullptr, panelLeft + panelWidth - 62,
+                         463, 62, 22, flags);
+        if (sustainTrack != nullptr)
+            SetWindowPos(sustainTrack, nullptr, panelLeft, 484,
+                         std::max(130, panelWidth - 140), 28, flags);
+        if (softCheck != nullptr)
+            SetWindowPos(softCheck, nullptr, panelLeft + panelWidth - 122,
+                         466, 122, 28, flags);
     }
 
     void setStatus(const wchar_t* text) {
@@ -775,6 +846,49 @@ private:
         }
     }
 
+    std::filesystem::path audioSettingsPath() const {
+        wchar_t localAppData[32768] {};
+        const DWORD length = GetEnvironmentVariableW(
+            L"LOCALAPPDATA", localAppData, static_cast<DWORD>(std::size(localAppData)));
+        if (length > 0 && length < std::size(localAppData))
+            return std::filesystem::path(localAppData) / L"Fmvst Piano" / L"audio-settings.ini";
+        return executableDirectory() / L"FmvstPiano.ini";
+    }
+
+    void loadAudioSettings() {
+        const auto settingsPath = audioSettingsPath();
+        wchar_t savedName[256] {};
+        GetPrivateProfileStringW(L"Audio", L"DeviceName", L"Default Windows output",
+                                 savedName, static_cast<DWORD>(std::size(savedName)),
+                                 settingsPath.c_str());
+        audioDeviceName = savedName;
+        audioDeviceId = static_cast<UINT>(
+            GetPrivateProfileIntW(L"Audio", L"DeviceId", -1, settingsPath.c_str()));
+        const int savedFrames = static_cast<int>(
+            GetPrivateProfileIntW(L"Audio", L"BufferFrames", kAudioFrames,
+                                  settingsPath.c_str()));
+        audioFramesPerBuffer =
+            std::find(kAudioBufferOptions.begin(), kAudioBufferOptions.end(), savedFrames)
+                != kAudioBufferOptions.end() ? savedFrames : kAudioFrames;
+    }
+
+    void saveAudioSettings() const {
+        const auto settingsPath = audioSettingsPath();
+        std::error_code error;
+        std::filesystem::create_directories(settingsPath.parent_path(), error);
+        if (error)
+            return;
+        const std::wstring deviceId = audioDeviceId == WAVE_MAPPER
+            ? L"-1" : std::to_wstring(audioDeviceId);
+        const std::wstring frames = std::to_wstring(audioFramesPerBuffer);
+        WritePrivateProfileStringW(L"Audio", L"DeviceName", audioDeviceName.c_str(),
+                                   settingsPath.c_str());
+        WritePrivateProfileStringW(L"Audio", L"DeviceId", deviceId.c_str(),
+                                   settingsPath.c_str());
+        WritePrivateProfileStringW(L"Audio", L"BufferFrames", frames.c_str(),
+                                   settingsPath.c_str());
+    }
+
     void refreshAudioDevices() {
         if (audioDeviceCombo == nullptr)
             return;
@@ -805,15 +919,28 @@ private:
         }
 
         LRESULT selection = CB_ERR;
-        for (size_t i = 0; i < audioDeviceIds.size(); ++i) {
-            if (audioDeviceIds[i] == audioDeviceId) {
+        // Friendly names survive WinMM index reordering between launches.
+        for (size_t i = 0; i < audioDeviceNames.size(); ++i) {
+            if (CompareStringOrdinal(audioDeviceNames[i].c_str(), -1,
+                                     audioDeviceName.c_str(), -1, TRUE) == CSTR_EQUAL) {
                 selection = static_cast<LRESULT>(i);
                 break;
             }
         }
+        if (selection == CB_ERR && audioDeviceName == L"Default Windows output")
+            selection = 0;
+
         const bool selectedDeviceFound = selection != CB_ERR;
         if (!selectedDeviceFound)
             selection = 0;
+        if (!audioRunning.load(std::memory_order_acquire)) {
+            audioDeviceId = audioDeviceIds.empty()
+                ? WAVE_MAPPER : audioDeviceIds[static_cast<size_t>(selection)];
+            audioDeviceName = audioDeviceNames.empty()
+                ? L"Default Windows output" : audioDeviceNames[static_cast<size_t>(selection)];
+            if (!selectedDeviceFound)
+                saveAudioSettings();
+        }
         SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
 
         if (audioBufferCombo != nullptr) {
@@ -878,7 +1005,8 @@ private:
         const size_t nameIndex = static_cast<size_t>(deviceSelection);
         const std::wstring requestedName = nameIndex < audioDeviceNames.size()
             ? audioDeviceNames[nameIndex] : L"Default Windows output";
-        if (requestedDevice == audioDeviceId && requestedFrames == audioFramesPerBuffer &&
+        if (requestedDevice == audioDeviceId && requestedName == audioDeviceName &&
+            requestedFrames == audioFramesPerBuffer &&
             audioRunning.load(std::memory_order_acquire)) {
             setAudioReadyStatus();
             return;
@@ -905,6 +1033,8 @@ private:
                        static_cast<int>(std::lround(sustainValue * 127.0 / 100.0)), 0.0f});
         commands.push({kControlChange, 0, 67, softDown ? 127 : 0, 0.0f});
         startAudio();
+        if (audioRunning.load(std::memory_order_acquire))
+            saveAudioSettings();
     }
 
     void refreshMidiDevices() {
@@ -2451,7 +2581,9 @@ private:
     std::unique_ptr<PianoRenderer> renderer;
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
+    HWND audioOutputLabel = nullptr;
     HWND audioDeviceCombo = nullptr;
+    HWND audioBufferLabel = nullptr;
     HWND audioBufferCombo = nullptr;
     HWND audioApplyButton = nullptr;
     HWND audioRefreshButton = nullptr;
@@ -2462,6 +2594,7 @@ private:
     HBRUSH uiBackgroundBrush = nullptr;
     HBRUSH uiControlBrush = nullptr;
     HWND sustainTrack = nullptr;
+    HWND sustainLabel = nullptr;
     HWND sustainValueLabel = nullptr;
     HWND softCheck = nullptr;
     HMIDIIN midiInput = nullptr;

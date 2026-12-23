@@ -143,6 +143,25 @@ class PureSynthesisContractTests(unittest.TestCase):
                 self.assertAlmostEqual(1000.0 * frames / sample_rate, expected_ms, places=6)
                 self.assertEqual(frames * 2 * 2, frames * 4)
 
+
+    def test_audio_preferences_persist_and_restore_by_friendly_name(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn('L"LOCALAPPDATA"', source)
+        self.assertIn('L"audio-settings.ini"', source)
+        self.assertIn('L"DeviceName"', source)
+        self.assertIn('L"BufferFrames"', source)
+        self.assertIn("CompareStringOrdinal(audioDeviceNames[i].c_str()", source)
+        self.assertIn("loadAudioSettings();", source)
+        self.assertIn("saveAudioSettings();", source)
+
+    def test_audio_controls_relayout_for_the_current_window_size(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("case WM_SIZE:", source)
+        self.assertIn("void layoutControls()", source)
+        self.assertIn("GetClientRect(hwnd, &client)", source)
+        self.assertIn("SetWindowPos(audioDeviceCombo", source)
+        self.assertIn("SetWindowPos(slider.track", source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
