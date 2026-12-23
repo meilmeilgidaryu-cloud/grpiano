@@ -96,9 +96,12 @@ public:
         const size_t next = (writeIndex + 1) % commands.size();
         if (next == readIndex) {
             // Preserve the existing bounded-queue policy, but make dropped
-            // MIDI/UI commands visible in the standalone diagnostics.
+            // MIDI/UI commands visible in the standalone diagnostics. Replacing
+            // the oldest entry keeps the pending count unchanged.
             readIndex = (readIndex + 1) % commands.size();
             droppedCommandCount.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            pendingCommandCount.fetch_add(1, std::memory_order_release);
         }
         commands[writeIndex] = command;
         writeIndex = next;
@@ -106,6 +109,11 @@ public:
     }
 
     bool pop(Command& command) {
+        // Empty-queue polls are the steady state during continuous audio.
+        // Avoid entering the producer critical section when there is no work.
+        if (pendingCommandCount.load(std::memory_order_acquire) == 0)
+            return false;
+
         // The audio worker must never wait behind a UI/MIDI producer. If the
         // short producer critical section is occupied, defer this poll to the
         // next 32-frame render chunk; the queued command remains intact.
@@ -114,11 +122,15 @@ public:
             return false;
         }
         if (readIndex == writeIndex) {
+            // Defensive reconciliation: indices are authoritative while the
+            // lock is held, so never leave a stale nonzero fast-path count.
+            pendingCommandCount.store(0, std::memory_order_release);
             LeaveCriticalSection(&lock);
             return false;
         }
         command = commands[readIndex];
         readIndex = (readIndex + 1) % commands.size();
+        pendingCommandCount.fetch_sub(1, std::memory_order_release);
         LeaveCriticalSection(&lock);
         return true;
     }
@@ -126,6 +138,7 @@ public:
     void clear() {
         EnterCriticalSection(&lock);
         readIndex = writeIndex;
+        pendingCommandCount.store(0, std::memory_order_release);
         LeaveCriticalSection(&lock);
     }
 
@@ -147,6 +160,7 @@ private:
     std::array<Command, 512> commands {};
     size_t readIndex = 0;
     size_t writeIndex = 0;
+    std::atomic<std::uint32_t> pendingCommandCount {0};
     std::atomic<std::uint64_t> consumerLockContentionCount {0};
     std::atomic<std::uint64_t> droppedCommandCount {0};
 };
