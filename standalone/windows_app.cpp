@@ -2869,9 +2869,9 @@ private:
         FillRect(dc, &headerAccent, accentBrush);
         DeleteObject(accentBrush);
 
-        drawText(dc, L"FMVST", RECT{34, 8, 118, 25},
+        drawText(dc, L"FMVST", RECT{34, 7, 118, 21},
                  RGB(90, 221, 199), uiSmallFont);
-        drawText(dc, L"Piano", RECT{34, 25, 145, 59},
+        drawText(dc, L"Piano", RECT{34, 22, 145, 56},
                  RGB(240, 246, 252), uiTitleFont);
         drawText(dc, L"MEASURED ACOUSTIC ENGINE  /  88-KEY INSTRUMENT",
                  RECT{148, 30, width - 170, 53},
@@ -2941,13 +2941,10 @@ private:
                 RECT{performancePanel.left + 18, 140, performancePanel.right - 18, 158},
                 RGB(92, 212, 193), uiSmallFont);
             drawText(dc, L"Play & pedal",
-                RECT{performancePanel.left + 18, 158, performancePanel.right - 18, 184},
+                RECT{performancePanel.left + 18, 158, performancePanel.right - 18, 178},
                 RGB(238, 245, 252), uiFont);
             drawText(dc, L"MIDI INPUT",
                 RECT{performancePanel.left + 18, 181, performancePanel.right - 18, 196},
-                RGB(139, 158, 181), uiSmallFont);
-            drawText(dc, L"SUSTAIN",
-                RECT{performancePanel.left + 18, 254, performancePanel.right - 74, 270},
                 RGB(139, 158, 181), uiSmallFont);
             drawText(dc, L"QWERTY: Z-M / Q-P     SPACE: sustain",
                 RECT{performancePanel.left + 18, 333, performancePanel.right - 12, 350},
@@ -2962,7 +2959,7 @@ private:
                 RECT{panel.left + 18, panel.top + 34, panel.right - 18, panel.top + 65},
                 RGB(238, 245, 252), uiTitleFont);
             drawText(dc, L"Choose the Windows output path and apply it safely.",
-                RECT{panel.left + 18, panel.top + 68, panel.right - 18, panel.top + 90},
+                RECT{panel.left + 18, panel.top + 68, panel.right - 18, panel.top + 82},
                 RGB(126, 145, 167), uiSmallFont);
             drawText(dc, L"48 kHz  ·  Stereo  ·  128 / 256 / 512 / 1024 frames",
                 RECT{panel.left + 18, panel.top + 208, panel.right - 18, panel.top + 228},

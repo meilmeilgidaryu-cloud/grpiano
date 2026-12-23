@@ -335,6 +335,16 @@ class PureSynthesisContractTests(unittest.TestCase):
                             self.assertGreaterEqual(int(position), 0)
                             self.assertLess(int(position), ring_frames)
 
+    def test_800x600_page_headings_do_not_overlap_native_controls(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        self.assertIn("RECT{performancePanel.left + 18, 158, performancePanel.right - 18, 178}", source)
+        self.assertIn("RECT{performancePanel.left + 18, 181, performancePanel.right - 18, 196}", source)
+        self.assertNotIn('drawText(dc, L\"SUSTAIN\"', source)
+        self.assertIn('L\"SUSTAIN DEPTH\"', source)
+        self.assertIn("RECT{panel.left + 18, panel.top + 68, panel.right - 18, panel.top + 82}", source)
+        self.assertIn("RECT{34, 7, 118, 21}", source)
+        self.assertIn("RECT{34, 22, 145, 56}", source)
+
     def test_standalone_uses_a_fixed_800x600_three_page_interface(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
         self.assertIn("WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX", source)
