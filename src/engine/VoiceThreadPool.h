@@ -110,7 +110,9 @@ public:
 
 private:
     void workerLoop(unsigned workerIndex) noexcept {
-        std::uint64_t observedGeneration = 0;
+        // Ignore the generation increment used to stop a previous pool
+        // incarnation. A new worker waits for its first real render job.
+        std::uint64_t observedGeneration = generation_.load(std::memory_order_acquire);
         for (;;) {
             std::unique_lock<std::mutex> lock(waitMutex_);
             workAvailable_.wait(lock, [this, observedGeneration] {

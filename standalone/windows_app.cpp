@@ -7,6 +7,7 @@
 #include <commctrl.h>
 
 #include "src/engine/Piano.h"
+#include "src/engine/VoiceThreadPool.h"
 #include "src/dsp/Effects.h"
 #include "src/dsp/CpuFeatures.h"
 #include "WasapiLoopbackCapture.h"
@@ -79,7 +80,7 @@ constexpr int kAudioFrames = 512; // renderer benchmark reference block and defa
 constexpr int kMinimumAudioFrames = 128;
 constexpr int kMaximumAudioFrames = 1024;
 constexpr int kAudioBufferCount = 3;
-constexpr int kVoiceCount = 64;
+constexpr int kVoiceCount = 128;
 constexpr int kAutomaticDiagnosticButtonId = 2206;
 constexpr std::uint32_t kAutomaticDiagnosticFrames = 12u * kAudioRate;
 constexpr std::array<int, 4> kAudioBufferOptions = {128, 256, 512, 1024};
@@ -210,11 +211,17 @@ private:
     std::atomic<std::uint64_t> droppedCommandCount {0};
 };
 
+struct alignas(64) VoiceMixScratch {
+    alignas(32) float left[fmvst::kChunk] {};
+    alignas(32) float right[fmvst::kChunk] {};
+};
+
 class PianoRenderer {
 public:
     explicit PianoRenderer(CommandQueue& queue) : commandQueue(queue) {}
 
     void prepare(double sampleRate) {
+        voiceWorkers.prepare();
         rate = sampleRate;
         for (auto& voice : voices)
             voice.prepare(rate);
@@ -238,7 +245,7 @@ public:
 
             // Sympathetic::update needs only the per-note damper lift. Aggregate
             // it during the existing voice traversal instead of rescanning all
-            // 64 voices separately for each of the 88 strings.
+            // 128 voices separately for each of the 88 strings.
             float globalPedalLift = 0.f;
             for (float pedal : sustain)
                 globalPedalLift = std::max(globalPedalLift, pedal);
@@ -246,15 +253,11 @@ public:
             sympatheticLift.fill(globalPedalLift);
             std::array<bool, Sympathetic::kStrings> sympatheticHeld {};
 
-            for (auto& voice : voices) {
-                if (!voice.active)
-                    continue;
-                // Mix directly into the chunk accumulators; avoid clearing and
-                // summing a pair of temporary arrays for every active voice.
-                voice.render(left, right, count, 0.20f);
+            renderVoices(left, right, count);
 
-                // A voice may finish its tail during render(); only currently
-                // active voices contribute, matching the former post-render scan.
+            // The resonator bank is shared. Aggregate damper state only after
+            // every independent voice render has completed.
+            for (const auto& voice : voices) {
                 if (!voice.active)
                     continue;
                 const int noteIndex = voice.note - Sympathetic::kLowest;
@@ -292,6 +295,69 @@ public:
     }
 
 private:
+    struct VoiceRenderJobContext {
+        PianoVoice* voices = nullptr;
+        VoiceMixScratch* scratch = nullptr;
+        const int* activeVoiceIndices = nullptr;
+        int activeCount = 0;
+        int samples = 0;
+        std::atomic<int> next {0};
+    };
+
+    static void renderVoiceWorker(void* opaque, unsigned, unsigned) noexcept {
+        auto& job = *static_cast<VoiceRenderJobContext*>(opaque);
+        for (;;) {
+            const int activeSlot = job.next.fetch_add(1, std::memory_order_relaxed);
+            if (activeSlot >= job.activeCount)
+                return;
+            const int voiceIndex = job.activeVoiceIndices[activeSlot];
+            auto& destination = job.scratch[voiceIndex];
+            std::fill_n(destination.left, job.samples, 0.0f);
+            std::fill_n(destination.right, job.samples, 0.0f);
+            // Each worker owns a different PianoVoice and a different scratch
+            // pair. The caller performs the deterministic final reduction.
+            job.voices[voiceIndex].render(
+                destination.left, destination.right, job.samples, 1.0f);
+        }
+    }
+
+    void renderVoices(float* left, float* right, int samples) {
+        std::array<int, kVoiceCount> activeIndices {};
+        int activeCount = 0;
+        for (int index = 0; index < kVoiceCount; ++index) {
+            if (voices[static_cast<size_t>(index)].active)
+                activeIndices[static_cast<size_t>(activeCount++)] = index;
+        }
+
+        if (activeCount >= 8 && voiceWorkers.hasBackgroundWorkers()) {
+            VoiceRenderJobContext job;
+            job.voices = voices.data();
+            job.scratch = voiceMixScratch.data();
+            job.activeVoiceIndices = activeIndices.data();
+            job.activeCount = activeCount;
+            job.samples = samples;
+            voiceWorkers.run(&renderVoiceWorker, &job);
+
+            // Merge in the same ascending voice order as the old serial loop.
+            // Worker completion order therefore cannot alter float summation.
+            for (int active = 0; active < activeCount; ++active) {
+                const int voiceIndex = activeIndices[static_cast<size_t>(active)];
+                const auto& source = voiceMixScratch[static_cast<size_t>(voiceIndex)];
+                for (int sample = 0; sample < samples; ++sample) {
+                    left[sample] += source.left[sample] * 0.20f;
+                    right[sample] += source.right[sample] * 0.20f;
+                }
+            }
+            return;
+        }
+
+        for (int active = 0; active < activeCount; ++active) {
+            auto& voice = voices[static_cast<size_t>(
+                activeIndices[static_cast<size_t>(active)])];
+            voice.render(left, right, samples, 0.20f);
+        }
+    }
+
     void applyQueuedCommands() {
         Command command;
         while (commandQueue.pop(command)) {
@@ -388,7 +454,9 @@ private:
     }
 
     CommandQueue& commandQueue;
+    VoiceThreadPool voiceWorkers;
     std::array<PianoVoice, kVoiceCount> voices {};
+    std::array<VoiceMixScratch, kVoiceCount> voiceMixScratch {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
     PianoTone tone {};
@@ -1966,23 +2034,21 @@ private:
                 commands.push({kNoteOff, 0, 69, 0, 0.0f});
                 break;
             case 12:
-                // True 64-note stress chord spanning the full measured keyboard.
-                // Four notes are distributed over each of the 16 MIDI channels;
-                // sustain is engaged on every channel so the entire 64-voice tail
-                // exercises the sustained-note release path.
+                // 128-voice stress: eight octave-spaced registers distributed
+                // over all sixteen MIDI channels, with sustain held throughout.
                 for (int channel = 0; channel < 16; ++channel)
                     commands.push({kControlChange, channel, 64, 127, 0.0f});
-                for (int note = 21; note <= 84; ++note) {
-                    const int voiceIndex = note - 21;
+                for (int voiceIndex = 0; voiceIndex < 128; ++voiceIndex) {
                     const int channel = voiceIndex & 15;
+                    const int note = 21 + (voiceIndex / 16) * 12;
                     const int velocity = 72 + (voiceIndex % 25);
                     commands.push({kNoteOn, channel, note, velocity, 0.0f});
                 }
                 break;
             case 13:
-                for (int note = 21; note <= 84; ++note) {
-                    const int voiceIndex = note - 21;
+                for (int voiceIndex = 0; voiceIndex < 128; ++voiceIndex) {
                     const int channel = voiceIndex & 15;
+                    const int note = 21 + (voiceIndex / 16) * 12;
                     commands.push({kNoteOff, channel, note, 0, 0.0f});
                 }
                 break;
@@ -2273,9 +2339,9 @@ private:
             "high chord release", "wide register chord MIDI 36 48 60 72 84",
             "wide chord held by sustain", "wide chord release tail",
             "single mid-high note MIDI 69", "final note release",
-            "64-voice chromatic chord MIDI 21-84 across 16 channels",
-            "64-voice chord note-off while sustain is held",
-            "64-voice sustain release"
+            "128-voice register-spread chord across 16 MIDI channels",
+            "128-voice chord note-off while sustain is held",
+            "128-voice sustain release"
         }};
         for (std::size_t i = 0; i < kAutomaticDiagnosticTargetFrames.size(); ++i) {
             const std::uint32_t targetFrame = kAutomaticDiagnosticTargetFrames[i];
@@ -2973,7 +3039,7 @@ private:
             drawText(dc, L"Capture a complete performance report",
                 RECT{panel.left + 18, panel.top + 34, panel.right - 18, panel.top + 68},
                 RGB(238, 245, 252), uiTitleFont);
-            drawText(dc, L"12-second low, middle and high notes · chords · 64-voice stress · release tails",
+            drawText(dc, L"12-second low, middle and high notes · chords · 128-voice stress · release tails",
                 RECT{panel.left + 18, panel.top + 76, panel.right - 18, panel.top + 98},
                 RGB(159, 177, 198), uiFont);
             drawText(dc, L"Creates pre-output WAV, endpoint loopback WAV when available, and CSV diagnostics.",
@@ -3249,7 +3315,7 @@ public:
         constexpr int measuredBlocks = 256;
         const double bufferBudgetMs =
             1000.0 * double(kAudioFrames) / double(kAudioRate);
-        const std::array<int, 5> voiceCounts = {1, 16, 32, 48, 64};
+        const std::array<int, 7> voiceCounts = {1, 16, 32, 48, 64, 96, 128};
 
         csv << "voices,sample_rate_hz,frames_per_block,measured_blocks,"
                "buffer_budget_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,"
@@ -3328,7 +3394,7 @@ public:
         constexpr int measuredBlocks = 256;  // 2.731 s of released-note tail
         const double bufferBudgetMs =
             1000.0 * double(kAudioFrames) / double(kAudioRate);
-        const std::array<int, 5> voiceCounts = {1, 16, 32, 48, 64};
+        const std::array<int, 7> voiceCounts = {1, 16, 32, 48, 64, 96, 128};
 
         csv << "voices,sample_rate_hz,frames_per_block,measured_blocks,"
                "buffer_budget_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,"
@@ -3340,8 +3406,8 @@ public:
             auto benchmarkRenderer = std::make_unique<PianoRenderer>(queue);
             benchmarkRenderer->prepare(kAudioRate);
 
-            std::array<int, 64> notes {};
-            std::array<int, 64> channels {};
+            std::array<int, 128> notes {};
+            std::array<int, 128> channels {};
             for (int voice = 0; voice < voiceCount; ++voice) {
                 const int note = 21 + ((voice * 17) % 88);
                 const int channel = voice % 16;

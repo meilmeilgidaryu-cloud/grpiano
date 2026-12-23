@@ -10,6 +10,7 @@
 #include "pluginterfaces/base/ustring.h"
 
 #include "src/engine/Piano.h"
+#include "src/engine/VoiceThreadPool.h"
 #include "src/dsp/Effects.h"
 #include "src/dsp/CpuFeatures.h"
 
@@ -17,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <atomic>
 
 namespace Steinberg {
 namespace Vst {
@@ -34,7 +36,7 @@ enum ParameterId : ParamID {
     kSoftPedalId  = 1007
 };
 
-constexpr int kVoiceCount = 64;
+constexpr int kVoiceCount = 128;
 constexpr int32 kStateMagic = 0x4F503150; // "OP1P"
 
 struct ParameterCursor {
@@ -45,6 +47,11 @@ struct ParameterCursor {
     int32 offset = 0;
     ParamValue value = 0.0;
     bool hasPoint = false;
+};
+
+struct alignas(64) VoiceMixScratch {
+    alignas(32) float left[fmvst::kChunk] {};
+    alignas(32) float right[fmvst::kChunk] {};
 };
 
 class FmvstPiano final : public SingleComponentEffect, public IMidiMapping {
@@ -87,8 +94,13 @@ public:
     }
 
     tresult PLUGIN_API setActive(TBool state) SMTG_OVERRIDE {
-        if (state)
+        if (state) {
+            if (!voiceWorkers.hasBackgroundWorkers())
+                voiceWorkers.prepare();
             resetEngine();
+        } else {
+            voiceWorkers.shutdown();
+        }
         return kResultOk;
     }
 
@@ -102,6 +114,7 @@ public:
             return kResultFalse;
 
         sampleRate = setup.sampleRate;
+        voiceWorkers.prepare();
         resetEngine();
         return kResultOk;
     }
@@ -299,6 +312,69 @@ public:
     REFCOUNT_METHODS(SingleComponentEffect)
 
 private:
+    struct VoiceRenderJobContext {
+        PianoVoice* voices = nullptr;
+        VoiceMixScratch* scratch = nullptr;
+        const int* activeVoiceIndices = nullptr;
+        int activeCount = 0;
+        int samples = 0;
+        std::atomic<int> next {0};
+    };
+
+    static void renderVoiceWorker(void* opaque, unsigned, unsigned) noexcept {
+        auto& job = *static_cast<VoiceRenderJobContext*>(opaque);
+        for (;;) {
+            const int activeSlot = job.next.fetch_add(1, std::memory_order_relaxed);
+            if (activeSlot >= job.activeCount)
+                return;
+            const int voiceIndex = job.activeVoiceIndices[activeSlot];
+            auto& destination = job.scratch[voiceIndex];
+            std::fill_n(destination.left, job.samples, 0.0f);
+            std::fill_n(destination.right, job.samples, 0.0f);
+            // Each worker owns a different PianoVoice and a different scratch
+            // pair. The caller performs the deterministic final reduction.
+            job.voices[voiceIndex].render(
+                destination.left, destination.right, job.samples, 1.0f);
+        }
+    }
+
+    void renderVoices(float* left, float* right, int samples) {
+        std::array<int, kVoiceCount> activeIndices {};
+        int activeCount = 0;
+        for (int index = 0; index < kVoiceCount; ++index) {
+            if (voices[static_cast<size_t>(index)].active)
+                activeIndices[static_cast<size_t>(activeCount++)] = index;
+        }
+
+        if (activeCount >= 8 && voiceWorkers.hasBackgroundWorkers()) {
+            VoiceRenderJobContext job;
+            job.voices = voices.data();
+            job.scratch = voiceMixScratch.data();
+            job.activeVoiceIndices = activeIndices.data();
+            job.activeCount = activeCount;
+            job.samples = samples;
+            voiceWorkers.run(&renderVoiceWorker, &job);
+
+            // Merge in the same ascending voice order as the old serial loop.
+            // Worker completion order therefore cannot alter float summation.
+            for (int active = 0; active < activeCount; ++active) {
+                const int voiceIndex = activeIndices[static_cast<size_t>(active)];
+                const auto& source = voiceMixScratch[static_cast<size_t>(voiceIndex)];
+                for (int sample = 0; sample < samples; ++sample) {
+                    left[sample] += source.left[sample] * 0.20f;
+                    right[sample] += source.right[sample] * 0.20f;
+                }
+            }
+            return;
+        }
+
+        for (int active = 0; active < activeCount; ++active) {
+            auto& voice = voices[static_cast<size_t>(
+                activeIndices[static_cast<size_t>(active)])];
+            voice.render(left, right, samples, 0.20f);
+        }
+    }
+
     static int32 eventOffset(const Event& event, int32 numSamples) {
         return std::clamp<int32>(event.sampleOffset, 0, numSamples);
     }
@@ -460,13 +536,7 @@ private:
 
         float left[fmvst::kChunk] {};
         float right[fmvst::kChunk] {};
-        for (auto& voice : voices) {
-            if (!voice.active)
-                continue;
-            // Mix directly into the chunk accumulators instead of
-            // clearing and summing two temporary arrays per active voice.
-            voice.render(left, right, samples, 0.20f);
-        }
+        renderVoices(left, right, samples);
 
         // Aggregate damper lift once while traversing voices. The old callback
         // rescanned all 64 voices for each of the 88 strings (5,632 comparisons
@@ -518,7 +588,9 @@ private:
     float outputGain = 0.80f;
     float globalSustain = 0.f;
     bool globalSoftPedal = false;
+    VoiceThreadPool voiceWorkers;
     std::array<PianoVoice, kVoiceCount> voices {};
+    std::array<VoiceMixScratch, kVoiceCount> voiceMixScratch {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
     Sympathetic strings;
