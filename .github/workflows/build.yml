@@ -100,17 +100,35 @@ jobs:
       - name: Measure renderer CPU budget at 1 to 64 voices
         shell: pwsh
         run: |
-          $benchmarkProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--benchmark' -Wait -PassThru -NoNewWindow
-          if ($benchmarkProcess.ExitCode -ne 0) {
-            throw "Renderer benchmark failed with exit code $($benchmarkProcess.ExitCode)."
+          # Three independent runs reduce sensitivity to one hosted-runner
+          # scheduling spike. Median percentiles are checked; worst max remains
+          # recorded separately in the aggregate CSV for diagnosis.
+          foreach ($iteration in 1..3) {
+            $benchmarkProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--benchmark' -Wait -PassThru -NoNewWindow
+            if ($benchmarkProcess.ExitCode -ne 0) {
+              throw "Renderer benchmark run $iteration failed with exit code $($benchmarkProcess.ExitCode)."
+            }
+            if (!(Test-Path 'AudioRenderBenchmark.csv')) {
+              throw 'Renderer benchmark did not produce AudioRenderBenchmark.csv.'
+            }
+            if (!(Test-Path 'AudioReleaseTailBenchmark.csv')) {
+              throw 'Release-tail benchmark did not produce AudioReleaseTailBenchmark.csv.'
+            }
+            Copy-Item 'AudioRenderBenchmark.csv' "AudioRenderBenchmark-Run-$iteration.csv" -Force
+            Copy-Item 'AudioReleaseTailBenchmark.csv' "AudioReleaseTailBenchmark-Run-$iteration.csv" -Force
           }
-          if (!(Test-Path 'AudioRenderBenchmark.csv')) {
-            throw 'Renderer benchmark did not produce AudioRenderBenchmark.csv.'
-          }
+
+          python tools/aggregate_render_benchmark.py --output AudioRenderBenchmark.csv AudioRenderBenchmark-Run-1.csv AudioRenderBenchmark-Run-2.csv AudioRenderBenchmark-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Held renderer benchmark aggregation failed.' }
+          python tools/aggregate_render_benchmark.py --output AudioReleaseTailBenchmark.csv AudioReleaseTailBenchmark-Run-1.csv AudioReleaseTailBenchmark-Run-2.csv AudioReleaseTailBenchmark-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Release-tail benchmark aggregation failed.' }
+
           Get-Content 'AudioRenderBenchmark.csv'
-          python tools/validate_render_benchmark.py AudioRenderBenchmark.csv
-          if (!(Test-Path 'AudioReleaseTailBenchmark.csv')) { throw 'Release-tail benchmark did not produce AudioReleaseTailBenchmark.csv.' }
-          python tools/validate_render_benchmark.py AudioReleaseTailBenchmark.csv
+          Get-Content 'AudioReleaseTailBenchmark.csv'
+          python tools/validate_render_benchmark.py AudioRenderBenchmark.csv --require-64-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw '64-voice held-render p99 deadline gate failed.' }
+          python tools/validate_render_benchmark.py AudioReleaseTailBenchmark.csv --require-64-voice-p99
+          if ($LASTEXITCODE -ne 0) { throw '64-voice release-tail p99 deadline gate failed.' }
 
       - name: Package standalone Windows app
         shell: pwsh
@@ -258,6 +276,8 @@ jobs:
             vst3-validator.log
             AudioRenderBenchmark.csv
             AudioReleaseTailBenchmark.csv
+            AudioRenderBenchmark-Run-*.csv
+            AudioReleaseTailBenchmark-Run-*.csv
             BuildManifest.json
             SHA256SUMS.txt
           if-no-files-found: ignore
