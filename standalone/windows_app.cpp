@@ -1775,6 +1775,8 @@ private:
     }
 
     void releaseComputerKeys() {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
         for (int note = 21; note <= 108; ++note) {
             if (computerHeldNotes[static_cast<size_t>(note)]) {
                 computerHeldNotes[static_cast<size_t>(note)] = false;
