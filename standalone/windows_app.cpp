@@ -1450,7 +1450,7 @@ private:
         metric("cpu_xcr0_avx_state_enabled", cpu.avxStateEnabled ? 1.0 : 0.0, "bool");
         metric("cpu_avx2_fma3_runtime_ready", cpu.supportsAvx2Fma3() ? 1.0 : 0.0, "bool");
         csv << "cpu_brand," << (cpu.brand[0] != '\0' ? cpu.brand : "unknown")
-            << ",text,CPUID brand string\\n";
+            << ",text,CPUID brand string\n";
 
         const double bufferPeriodMs =
             1000.0 * double(kAudioFrames) / double(kAudioRate);
@@ -2079,7 +2079,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
                 L"Fmvst Piano - CPU feature check failed",
                 MB_OK | MB_ICONERROR);
         }
-        OutputDebugStringW(L"Fmvst Piano: AVX2/FMA3 runtime check failed.\\n");
+        OutputDebugStringW(L"Fmvst Piano: AVX2/FMA3 runtime check failed.\n");
         return 5;
     }
 
