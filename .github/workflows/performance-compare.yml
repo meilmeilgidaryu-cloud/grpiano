@@ -102,13 +102,26 @@ jobs:
           foreach ($source in $sourceFiles) {
             $path = (Resolve-Path $source).Path
             $code = [System.IO.File]::ReadAllText($path)
-            foreach ($needle in @($oldWarmup, $oldBlocks, $oldHashInit, $oldHashUpdate)) {
-              if (!$code.Contains($needle)) { throw "Expected benchmark source fragment not found in $source : $needle" }
+            if ($code.Contains($oldWarmup)) {
+              $code = $code.Replace($oldWarmup, $newWarmup)
+            } elseif (!$code.Contains($newWarmup)) {
+              throw "Neither benchmark warmup fragment was found in $source."
             }
-            $code = $code.Replace($oldWarmup, $newWarmup)
-            $code = $code.Replace($oldBlocks, $newBlocks)
-            $code = $code.Replace($oldHashInit, $newHashInit)
-            $code = $code.Replace($oldHashUpdate, $newHashUpdate)
+            if ($code.Contains($oldBlocks)) {
+              $code = $code.Replace($oldBlocks, $newBlocks)
+            } elseif (!$code.Contains($newBlocks)) {
+              throw "Neither benchmark block-count fragment was found in $source."
+            }
+            if ($code.Contains($oldHashInit)) {
+              $code = $code.Replace($oldHashInit, $newHashInit)
+            } elseif (!$code.Contains($newHashInit)) {
+              throw "Neither PCM hash initializer was found in $source."
+            }
+            if ($code.Contains($oldHashUpdate)) {
+              $code = $code.Replace($oldHashUpdate, $newHashUpdate)
+            } elseif (!$code.Contains($newHashUpdate)) {
+              throw "Neither PCM hash update was found in $source."
+            }
             [System.IO.File]::WriteAllText($path, $code, [System.Text.Encoding]::UTF8)
           }
 

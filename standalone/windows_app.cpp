@@ -1802,8 +1802,8 @@ public:
         if (!csv)
             return false;
 
-        constexpr int warmupBlocks = 4;
-        constexpr int measuredBlocks = 24;
+        constexpr int warmupBlocks = 24;
+        constexpr int measuredBlocks = 256;
         const double bufferBudgetMs =
             1000.0 * double(kAudioFrames) / double(kAudioRate);
         const std::array<int, 5> voiceCounts = {1, 16, 32, 48, 64};
