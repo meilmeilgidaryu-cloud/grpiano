@@ -223,34 +223,18 @@ public:
     ~PianoRenderer() { voiceWorkers.shutdown(); }
 
     void prepare(double sampleRate, bool enableParallelWorkers = true) {
-        std::fprintf(stderr, "[renderer-prepare] begin rate=%.0f workers=%d\\n",
-                     sampleRate, enableParallelWorkers ? 1 : 0);
-        std::fflush(stderr);
         if (enableParallelWorkers)
             voiceWorkers.prepare();
         else
             voiceWorkers.shutdown();
-        std::fprintf(stderr, "[renderer-prepare] pool complete workers=%u\\n",
-                     voiceWorkers.workerCount());
-        std::fflush(stderr);
         rate = sampleRate;
-        for (size_t index = 0; index < voices.size(); ++index) {
-            if ((index % 16u) == 0u) {
-                std::fprintf(stderr, "[renderer-prepare] voices=%zu\\n", index);
-                std::fflush(stderr);
-            }
-            voices[index].prepare(rate);
-        }
-        std::fprintf(stderr, "[renderer-prepare] voices complete\\n");
-        std::fflush(stderr);
+        for (auto& voice : voices)
+            voice.prepare(rate);
         strings.prepare(rate, 1.7);
         reverb.prepare(rate, 2.4, 4200.0);
         sustain.fill(0.f);
         softPedal.fill(0.0f);
-        std::fprintf(stderr, "[renderer-prepare] done\\n");
-        std::fflush(stderr);
     }
-
     void setParallelVoiceRenderingEnabled(bool enabled) noexcept {
         parallelVoiceRenderingEnabled = enabled;
     }
