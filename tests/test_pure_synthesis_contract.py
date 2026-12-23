@@ -90,6 +90,23 @@ class PureSynthesisContractTests(unittest.TestCase):
             pedal_off_block,
         )
 
+    def test_audio_command_queue_skips_empty_critical_section_polls(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        queue_start = source.index("class CommandQueue")
+        queue_end = source.index("class PianoRenderer", queue_start)
+        queue = source[queue_start:queue_end]
+        pop_start = queue.index("bool pop(Command& command)")
+        pop_end = queue.index("\n    void clear()", pop_start)
+        pop_body = queue[pop_start:pop_end]
+        self.assertIn("pendingCommandCount.load(std::memory_order_acquire) == 0", pop_body)
+        self.assertLess(
+            pop_body.index("pendingCommandCount.load"),
+            pop_body.index("TryEnterCriticalSection(&lock)"),
+        )
+        self.assertIn("pendingCommandCount.fetch_sub(1", pop_body)
+        self.assertIn("pendingCommandCount.store(0", queue)
+        self.assertIn("std::atomic<std::uint32_t> pendingCommandCount {0};", queue)
+
     def test_automatic_diagnostic_csv_records_actual_event_frames(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
         self.assertIn("event_index,target_frame,actual_frame,target_time_seconds", source)
