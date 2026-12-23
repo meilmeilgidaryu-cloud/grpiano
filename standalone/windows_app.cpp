@@ -372,6 +372,12 @@ struct AudioBuffer {
     std::array<short, kMaximumAudioFrames * 2> samples {};
 };
 
+struct AudioTimingSample {
+    std::uint32_t firstFrame = 0;
+    std::uint32_t frameCount = 0;
+    std::uint64_t renderTicks = 0;
+};
+
 struct Slider {
     int controlId = 0;
     int parameterId = 0;
@@ -1902,10 +1908,14 @@ private:
             // render worker only copies into this fixed buffer; it never allocates
             // or performs file I/O.
             automaticDiagnosticPcm.assign(static_cast<std::size_t>(kAutomaticDiagnosticFrames) * 2, 0);
+            // WASAPI endpoint packets need not equal the selected render chunk
+            // (especially in Shared mode). Preallocate one timing slot per
+            // 32-frame engine quantum and keep the exact frame range per call.
+            constexpr size_t timingQuantum = 32;
             const size_t tickCount =
-                (static_cast<size_t>(kAutomaticDiagnosticFrames) + audioFramesPerBuffer - 1)
-                / static_cast<size_t>(audioFramesPerBuffer);
-            automaticDiagnosticRenderTicks.assign(tickCount, 0);
+                (static_cast<size_t>(kAutomaticDiagnosticFrames) + timingQuantum - 1)
+                / timingQuantum;
+            automaticDiagnosticRenderTicks.assign(tickCount, AudioTimingSample {});
         } catch (...) {
             setStatus(L"Could not allocate automatic diagnosis capture buffer");
             return;
@@ -1919,7 +1929,7 @@ private:
         automaticDiagnosticNextEvent = 0;
         automaticDiagnosticEventActualFrames.fill(UINT32_MAX);
         std::fill(automaticDiagnosticRenderTicks.begin(),
-                  automaticDiagnosticRenderTicks.end(), 0);
+                  automaticDiagnosticRenderTicks.end(), AudioTimingSample {});
         automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
         automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
         automaticDiagnosticLoopbackSaved = false;
@@ -2199,17 +2209,19 @@ private:
                 100.0 * static_cast<double>(nonzeroSamples) / static_cast<double>(sampleCount);
 
             std::vector<std::uint64_t> renderTicks;
-            const std::size_t firstBlock =
-                static_cast<std::size_t>(segment.firstFrame) / audioFramesPerBuffer;
-            const std::size_t lastBlock = std::min(
-                automaticDiagnosticRenderTicks.size(),
-                (static_cast<std::size_t>(segment.lastFrame) + audioFramesPerBuffer - 1)
-                    / audioFramesPerBuffer);
-            renderTicks.reserve(lastBlock - firstBlock);
-            for (std::size_t block = firstBlock; block < lastBlock; ++block) {
-                const std::uint64_t ticks = automaticDiagnosticRenderTicks[block];
-                if (ticks != 0)
-                    renderTicks.push_back(ticks);
+            renderTicks.reserve(automaticDiagnosticBlockIndex);
+            for (std::size_t block = 0;
+                 block < std::min(automaticDiagnosticBlockIndex,
+                                  automaticDiagnosticRenderTicks.size()); ++block) {
+                const AudioTimingSample& sample = automaticDiagnosticRenderTicks[block];
+                const std::uint64_t sampleEnd =
+                    static_cast<std::uint64_t>(sample.firstFrame) + sample.frameCount;
+                const bool overlapsSegment =
+                    sample.frameCount != 0 &&
+                    sampleEnd > segment.firstFrame &&
+                    sample.firstFrame < segment.lastFrame;
+                if (overlapsSegment && sample.renderTicks != 0)
+                    renderTicks.push_back(sample.renderTicks);
             }
             double renderP95Ms = 0.0;
             double renderMaxMs = 0.0;
@@ -2292,8 +2304,13 @@ private:
 
             std::copy_n(destination, sampleCount,
                         automaticDiagnosticPcm.data() + sampleOffset);
-            if (automaticDiagnosticBlockIndex < automaticDiagnosticRenderTicks.size())
-                automaticDiagnosticRenderTicks[automaticDiagnosticBlockIndex] = renderTicks;
+            if (automaticDiagnosticBlockIndex < automaticDiagnosticRenderTicks.size()) {
+                AudioTimingSample& timing =
+                    automaticDiagnosticRenderTicks[automaticDiagnosticBlockIndex];
+                timing.firstFrame = frameOffset;
+                timing.frameCount = copiedFrames;
+                timing.renderTicks = renderTicks;
+            }
             ++automaticDiagnosticBlockIndex;
 
             const std::uint32_t captured = frameOffset + copiedFrames;
@@ -3178,7 +3195,7 @@ private:
     std::wstring automaticDiagnosticLoopbackEndpointId;
     std::atomic<bool> automaticDiagnosticFinished {false};
     std::atomic<std::uint32_t> automaticDiagnosticCapturedFrames {0};
-    std::vector<std::uint64_t> automaticDiagnosticRenderTicks;
+    std::vector<AudioTimingSample> automaticDiagnosticRenderTicks;
     std::array<std::uint32_t, kAutomaticDiagnosticTargetFrames.size()>
         automaticDiagnosticEventActualFrames {};
     std::uint32_t automaticDiagnosticNextEvent = 0;
