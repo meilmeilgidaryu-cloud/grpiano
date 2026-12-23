@@ -179,6 +179,18 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("SetWindowPos(audioDeviceCombo", source)
         self.assertIn("SetWindowPos(slider.track", source)
 
+    def test_silent_sympathetic_groups_keep_ramps_but_skip_sample_recurrence(self):
+        source = (ROOT / "src/engine/Sympathetic.h").read_text(encoding="utf-8")
+        process_start = source.index("void process(")
+        process_end = source.index("\nprivate:", process_start)
+        process = source[process_start:process_end]
+        self.assertIn("bool groupActive = false;", process)
+        self.assertIn("re[index] != 0.f || im[index] != 0.f", process)
+        self.assertIn("drive[index] != 0.f || targetDrive[index] != 0.f", process)
+        self.assertIn("if (groupActive)", process)
+        self.assertIn("Advance coefficient ramps even for silent resonators", process)
+        self.assertIn("if (!bankInitialized[bank])", process)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
