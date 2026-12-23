@@ -209,9 +209,10 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("partialAmplitudeByPoint.fill(0.f)", source)
         self.assertIn("rebuildActivePartialEnvelopeCache();", source)
         self.assertIn("pidx[lane] = partialSlot[i + lane]", source)
-        self.assertIn("F8::load(amplitude0 + slot)", source)
-        self.assertIn("F8::load(amplitude1 + slot)", source)
-        self.assertIn("envelope.store(&partialEnvelope[k][slot])", source)
+        self.assertIn("amplitude0[slot]", source)
+        self.assertIn("amplitude1[slot]", source)
+        self.assertIn("partialEnvelope[k][slot] = commonEnvelope * partial * masterGain", source)
+        self.assertIn("#pragma loop(no_vector)", source)
         self.assertIn("partialDamperState[harmonic] = partialDamper[slot]", source)
 
     def test_generator_exports_only_measurement_parameter_data(self):
