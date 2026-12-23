@@ -261,6 +261,7 @@ public:
         float partialEnvelope[kChunk][PianoModel::partials()];
         float noiseEnvelope[PianoModel::noiseBands()][kChunk];
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk];
+        float noisePanNormEnvelope[PianoModel::noiseBands()][kChunk];
         float noteEnvelope[kChunk];
         // Damper state is unused until the note is released. Avoid copying the
         // 128-float partial state for the common held-note render path.
@@ -323,9 +324,11 @@ public:
                     measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain * damperGain;
-                noisePanEnvelope[b][k] = std::clamp(
+                const float pan = std::clamp(
                     interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
                     -0.85f, 0.85f);
+                noisePanEnvelope[b][k] = pan;
+                noisePanNormEnvelope[b][k] = 1.f / std::sqrt(1.f + pan * pan);
             }
             if (damping)
                 bodyDamper *= bodyDamperStep;
@@ -402,7 +405,7 @@ public:
                 z.y1 = y;
                 const float noise = y * noiseEnvelope[b][k];
                 const float pan = noisePanEnvelope[b][k];
-                const float panNorm = 1.f / std::sqrt(1.f + pan * pan);
+                const float panNorm = noisePanNormEnvelope[b][k];
                 l += noise * (1.f - pan) * panNorm;
                 r += noise * (1.f + pan) * panNorm;
             }
