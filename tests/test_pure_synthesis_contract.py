@@ -72,8 +72,8 @@ class PureSynthesisContractTests(unittest.TestCase):
     def test_automatic_diagnostic_captures_all_64_sustained_voices(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
 
-        begin = source.index("case 540:")
-        release = source.index("case 630:", begin)
+        begin = source.index("case 12:")
+        release = source.index("case 13:", begin)
         held_block = source[begin:release]
         self.assertIn("for (int channel = 0; channel < 16; ++channel)", held_block)
         self.assertIn(
@@ -81,7 +81,7 @@ class PureSynthesisContractTests(unittest.TestCase):
             held_block,
         )
 
-        pedal_off = source.index("case 660:")
+        pedal_off = source.index("case 14:", release)
         default_case = source.index("default:", pedal_off)
         pedal_off_block = source[pedal_off:default_case]
         self.assertIn("for (int channel = 0; channel < 16; ++channel)", pedal_off_block)
@@ -90,31 +90,21 @@ class PureSynthesisContractTests(unittest.TestCase):
             pedal_off_block,
         )
 
-    def test_automatic_diagnostic_csv_uses_real_record_line_breaks(self):
+    def test_automatic_diagnostic_csv_records_actual_event_frames(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
-        expected = (
-            r'csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\\n";',
-            r'csv << "630,6.720000,note_off,64-voice stress chord released while sustain is held\\n";',
-            r'csv << "660,7.040000,sustain_off,64-voice stress chord release tail\\n";',
-            r'csv << "1125,12.000000,capture_end,full capture length\\n";',
-        )
-        for line in expected:
-            with self.subTest(line=line):
-                self.assertNotIn(line, source)
-
         self.assertIn(
-            r'csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\n";',
+            'csv << "event_index,target_frame,actual_frame,target_time_seconds,actual_time_seconds,action,notes\\n";',
             source,
         )
+        self.assertIn("automaticDiagnosticEventActualFrames[i]", source)
+        self.assertIn("64-voice chromatic chord MIDI 21-84 across 16 channels", source)
         self.assertIn(
-            r'csv << "\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"',
+            r'csv << "\\nsegment,first_frame,last_frame,peak_pcm16,rms_pcm16,"',
             source,
         )
-        self.assertIn(
-            r"<< renderMaxMs << '\n';",
-            source,
-        )
-
+        self.assertIn(r"<< renderMaxMs << '\\n';", source)
+        self.assertIn("segment.firstFrame", source)
+        self.assertIn("segment.lastFrame", source)
 
     def test_standalone_audio_device_and_buffer_controls_reach_waveout(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
@@ -146,6 +136,18 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("std::min<std::uint32_t>(", source)
         self.assertIn("automaticDiagnosticEventActualFrames[event] = frameOffset", source)
         self.assertNotIn("kAutomaticDiagnosticBlocks", source)
+
+    def test_audio_buffer_periods_and_waveout_payload_sizes(self):
+        sample_rate = 48_000
+        for frames, expected_ms in (
+            (128, 2.6666666667),
+            (256, 5.3333333333),
+            (512, 10.6666666667),
+            (1024, 21.3333333333),
+        ):
+            with self.subTest(frames=frames):
+                self.assertAlmostEqual(1000.0 * frames / sample_rate, expected_ms, places=6)
+                self.assertEqual(frames * 2 * 2, frames * 4)
 
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(

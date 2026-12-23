@@ -469,7 +469,7 @@ private:
                     drawOwnerButton(*item);
                     return TRUE;
                 }
-                break;
+                return DefWindowProcW(hwnd, message, wParam, lParam);
             }
 
             case WM_PAINT:
@@ -878,7 +878,8 @@ private:
         const size_t nameIndex = static_cast<size_t>(deviceSelection);
         const std::wstring requestedName = nameIndex < audioDeviceNames.size()
             ? audioDeviceNames[nameIndex] : L"Default Windows output";
-        if (requestedDevice == audioDeviceId && requestedFrames == audioFramesPerBuffer) {
+        if (requestedDevice == audioDeviceId && requestedFrames == audioFramesPerBuffer &&
+            audioRunning.load(std::memory_order_acquire)) {
             setAudioReadyStatus();
             return;
         }
@@ -886,6 +887,10 @@ private:
         setStatus(L"Applying audio settings  |  Releasing voices and restarting the output");
         releaseAllNotes();
         stopAudio();
+        if (waveOut != nullptr) {
+            setStatus(L"Audio restart cancelled  |  Windows has not released the previous output stream");
+            return;
+        }
         commands.clear();
         audioDeviceId = requestedDevice;
         audioDeviceName = requestedName;
@@ -945,17 +950,17 @@ private:
             CALLBACK_FUNCTION);
         if (openResult != MMSYSERR_NOERROR) {
             midiInput = nullptr;
-            setStatus(L"Could not open the selected MIDI input");
+            setMidiStatus(L"Could not open the selected MIDI input");
             return;
         }
         const MMRESULT startResult = midiInStart(midiInput);
         if (startResult != MMSYSERR_NOERROR) {
             midiInClose(midiInput);
             midiInput = nullptr;
-            setStatus(L"Could not start the selected MIDI input");
+            setMidiStatus(L"Could not start the selected MIDI input");
             return;
         }
-        setStatus(L"Audio ready  |  MIDI input connected");
+        setMidiStatus(L"MIDI input connected");
     }
 
     void stopMidi() {
@@ -1540,7 +1545,7 @@ private:
             << kAutomaticDiagnosticFrames << ',' << kAutomaticDiagnosticFrames
             << ",12.000000,12.000000,capture_end,full 12-second capture\n";
 
-        csv << "\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"
+        csv << "\nsegment,first_frame,last_frame,peak_pcm16,rms_pcm16,"
                "nonzero_sample_percent,render_p95_ms,render_max_ms\n";
         struct DiagnosticSegment {
             const char* name;
@@ -1614,8 +1619,8 @@ private:
                             / qpcFrequency;
             }
 
-            csv << segment.name << ',' << segment.firstBlock << ','
-                << segment.lastBlock << ',' << peak << ','
+            csv << segment.name << ',' << segment.firstFrame << ','
+                << segment.lastFrame << ',' << peak << ','
                 << std::fixed << std::setprecision(3) << rms << ','
                 << std::setprecision(3) << nonzeroPercent << ','
                 << std::setprecision(4) << renderP95Ms << ','
