@@ -57,6 +57,7 @@ struct alignas(64) VoiceMixScratch {
 class FmvstPiano final : public SingleComponentEffect, public IMidiMapping {
 public:
     FmvstPiano() = default;
+    ~FmvstPiano() override { voiceWorkers.shutdown(); }
 
     static FUnknown* createInstance(void*) {
         return static_cast<IAudioProcessor*>(new FmvstPiano());

@@ -1,8 +1,10 @@
 // Fixed-size, allocation-free voice worker pool for real-time rendering.
-// Threads are created during engine preparation, never from the audio callback.
+// Windows workers use auto-reset kernel events: no callback-side mutex and no
+// condition-variable lost-wakeup window. Other platforms use a guarded CV.
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -10,7 +12,12 @@
 #include <thread>
 #include <vector>
 
-#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#if defined(_WIN32)
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
  #include <intrin.h>
 #elif defined(__i386__) || defined(__x86_64__)
  #include <immintrin.h>
@@ -29,8 +36,8 @@ public:
     VoiceThreadPool(const VoiceThreadPool&) = delete;
     VoiceThreadPool& operator=(const VoiceThreadPool&) = delete;
 
-    // Call only while the renderer is stopped or inactive. A four-core host
-    // uses one caller plus three persistent workers; smaller hosts scale down.
+    // Start workers during prepare/deactivation, never inside process().
+    // The caller plus at most three background workers fit a 4-core CPU.
     void prepare() noexcept {
         shutdown();
         const unsigned available = std::thread::hardware_concurrency();
@@ -38,8 +45,16 @@ public:
             ? std::min(kMaxBackgroundWorkers, available - 1) : 0;
         try {
             workers_.reserve(wanted);
-            for (unsigned index = 0; index < wanted; ++index)
+            for (unsigned index = 0; index < wanted; ++index) {
+#if defined(_WIN32)
+                workerEvents_[index] = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                if (workerEvents_[index] == nullptr) {
+                    shutdown();
+                    return;
+                }
+#endif
                 workers_.emplace_back([this, index] { workerLoop(index + 1); });
+            }
         } catch (...) {
             shutdown();
             return;
@@ -48,23 +63,46 @@ public:
     }
 
     void shutdown() noexcept {
+#if defined(_WIN32)
+        stopping_.store(true, std::memory_order_release);
+        generation_.fetch_add(1, std::memory_order_release);
+        for (HANDLE event : workerEvents_) {
+            if (event != nullptr)
+                SetEvent(event);
+        }
+#else
         {
             std::lock_guard<std::mutex> lock(waitMutex_);
-            stopping_ = true;
+            stopping_.store(true, std::memory_order_release);
             generation_.fetch_add(1, std::memory_order_release);
         }
         workAvailable_.notify_all();
+#endif
         for (auto& worker : workers_) {
             if (worker.joinable())
                 worker.join();
         }
         workers_.clear();
+#if defined(_WIN32)
+        for (auto& event : workerEvents_) {
+            if (event != nullptr) {
+                CloseHandle(event);
+                event = nullptr;
+            }
+        }
+#endif
+#if !defined(_WIN32)
         {
             std::lock_guard<std::mutex> lock(waitMutex_);
-            stopping_ = false;
             job_ = nullptr;
             context_ = nullptr;
+            stopping_.store(false, std::memory_order_release);
         }
+#else
+        job_ = nullptr;
+        context_ = nullptr;
+        stopping_.store(false, std::memory_order_release);
+#endif
         workerCount_ = 1;
         finishedWorkers_.store(0, std::memory_order_relaxed);
     }
@@ -72,9 +110,9 @@ public:
     unsigned workerCount() const noexcept { return workerCount_; }
     bool hasBackgroundWorkers() const noexcept { return workerCount_ > 1; }
 
-    // No mutex, allocation, or thread creation occurs on the dispatch path.
-    // The caller executes worker 0 while the persistent workers process their
-    // own jobs. Completion is joined before the caller can reuse job storage.
+    // No allocation, thread creation, or mutex acquisition occurs in the
+    // Windows audio dispatch path. Each worker has a persistent auto-reset
+    // event; a signal remains pending even if it has not reached Wait yet.
     void run(Job job, void* context) noexcept {
         if (job == nullptr)
             return;
@@ -84,11 +122,23 @@ public:
             return;
         }
 
+#if defined(_WIN32)
         job_ = job;
         context_ = context;
         finishedWorkers_.store(0, std::memory_order_relaxed);
         generation_.fetch_add(1, std::memory_order_release);
+        for (unsigned index = 0; index < count - 1; ++index)
+            SetEvent(workerEvents_[index]);
+#else
+        {
+            std::lock_guard<std::mutex> lock(waitMutex_);
+            job_ = job;
+            context_ = context;
+            finishedWorkers_.store(0, std::memory_order_relaxed);
+            generation_.fetch_add(1, std::memory_order_release);
+        }
         workAvailable_.notify_all();
+#endif
 
         job(context, 0, count);
         unsigned spins = 0;
@@ -110,16 +160,34 @@ public:
 
 private:
     void workerLoop(unsigned workerIndex) noexcept {
-        // Ignore the generation increment used to stop a previous pool
-        // incarnation. A new worker waits for its first real render job.
+#if defined(_WIN32)
+        const HANDLE event = workerEvents_[workerIndex - 1];
+        for (;;) {
+            const DWORD waitResult = WaitForSingleObject(event, INFINITE);
+            if (stopping_.load(std::memory_order_acquire))
+                return;
+            if (waitResult != WAIT_OBJECT_0)
+                continue;
+
+            // SetEvent/WaitForSingleObject and the generation acquire establish
+            // publication of the callback's job/context fields.
+            (void)generation_.load(std::memory_order_acquire);
+            const Job job = job_;
+            void* const context = context_;
+            const unsigned count = workerCount_;
+            if (job != nullptr)
+                job(context, workerIndex, count);
+            finishedWorkers_.fetch_add(1, std::memory_order_release);
+        }
+#else
         std::uint64_t observedGeneration = generation_.load(std::memory_order_acquire);
         for (;;) {
             std::unique_lock<std::mutex> lock(waitMutex_);
             workAvailable_.wait(lock, [this, observedGeneration] {
-                return stopping_ ||
+                return stopping_.load(std::memory_order_acquire) ||
                     generation_.load(std::memory_order_acquire) != observedGeneration;
             });
-            if (stopping_)
+            if (stopping_.load(std::memory_order_acquire))
                 return;
 
             observedGeneration = generation_.load(std::memory_order_acquire);
@@ -132,16 +200,21 @@ private:
                 job(context, workerIndex, count);
             finishedWorkers_.fetch_add(1, std::memory_order_release);
         }
+#endif
     }
 
     std::vector<std::thread> workers_;
+#if defined(_WIN32)
+    std::array<HANDLE, kMaxBackgroundWorkers> workerEvents_ {};
+#else
     std::mutex waitMutex_;
     std::condition_variable workAvailable_;
+#endif
     std::atomic<std::uint64_t> generation_ {0};
     std::atomic<unsigned> finishedWorkers_ {0};
+    std::atomic<bool> stopping_ {false};
     Job job_ = nullptr;
     void* context_ = nullptr;
-    bool stopping_ = false;
     unsigned workerCount_ = 1;
 };
 

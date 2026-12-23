@@ -111,7 +111,7 @@ class PureSynthesisContractTests(unittest.TestCase):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
         self.assertIn("event_index,target_frame,actual_frame,target_time_seconds", source)
         self.assertIn("automaticDiagnosticEventActualFrames[i]", source)
-        self.assertIn("64-voice chromatic chord MIDI 21-84 across 16 channels", source)
+        self.assertIn("128-voice register-spread chord across 16 MIDI channels", source)
         self.assertIn("segment,first_frame,last_frame,peak_pcm16,rms_pcm16", source)
         self.assertIn("renderMaxMs", source)
         self.assertIn("segment.firstFrame", source)

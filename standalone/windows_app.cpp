@@ -219,6 +219,7 @@ struct alignas(64) VoiceMixScratch {
 class PianoRenderer {
 public:
     explicit PianoRenderer(CommandQueue& queue) : commandQueue(queue) {}
+    ~PianoRenderer() { voiceWorkers.shutdown(); }
 
     void prepare(double sampleRate) {
         voiceWorkers.prepare();
