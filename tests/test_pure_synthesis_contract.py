@@ -238,6 +238,8 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("wasapiLoopback.start(13.0, automaticDiagnosticLoopbackEndpointId)", source)
         self.assertIn("automaticDiagnosticLoopbackEndpointId =", source)
         self.assertIn('csv << "wasapi_loopback_endpoint_selection,"', source)
+        self.assertIn('csv << "wasapi_loopback_selected_piano_signal_expectation,"', source)
+        self.assertIn("exclusive stream bypasses the shared audio-engine mix", source)
         self.assertIn("selectedAudioBackend == kAudioBackendWasapiShared ? L\"CHUNK\" : L\"BUFFER\"", source)
         self.assertIn("frames_per_render_chunk", source)
         self.assertIn("struct AudioTimingSample", source)
