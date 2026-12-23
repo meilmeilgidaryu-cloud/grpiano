@@ -35,6 +35,7 @@ public:
         level = 0.f;
         t = 0;
         count = used = blocks = 0;
+        frequencyPartialSegment = 0;
         fade = 1.f;
         fadeStep = 0.f;
         masterGain = 0.f;
@@ -59,6 +60,7 @@ public:
         sustained = dying = damping = false;
         sustainAmount = 0.f;
         t = 0;
+        frequencyPartialSegment = 0;
         count = 0;
         activePartialMask.fill(0);
         activePartialCount = 0;
@@ -528,7 +530,7 @@ private:
     double sr = 48000.0;
     double f0 = 440.0;
     long t = 0;
-    int count = 0, used = 0, blocks = 0;
+    int count = 0, used = 0, blocks = 0, frequencyPartialSegment = 0;
     uint32_t rng = 1;
     float fade = 1.f, fadeStep = 0.f, masterGain = 0.f, softAmt = 0.f;
     bool damping = false;
@@ -603,18 +605,27 @@ private:
         // upper_bound searches (2 * 128 searches per voice per render chunk).
         const float* partialTimes = pianodata::kPartialTimes;
         const int partialPointCount = PianoModel::partialPoints();
-        int partialSegment = 0;
+        int partialSegment = frequencyPartialSegment;
         float partialFraction = 0.f;
         const bool beforeFirstPoint = seconds <= partialTimes[0];
         const bool afterLastPoint = seconds >= partialTimes[partialPointCount - 1];
-        if (!beforeFirstPoint && !afterLastPoint) {
-            // Match PianoModel::curve() exactly at knot boundaries: upper_bound
-            // selects the segment to the right of an exact interior timestamp.
-            const float* upper = std::upper_bound(
-                partialTimes, partialTimes + partialPointCount, seconds);
-            const int hi = std::clamp(
-                static_cast<int>(upper - partialTimes), 1, partialPointCount - 1);
-            partialSegment = hi - 1;
+        if (beforeFirstPoint) {
+            partialSegment = 0;
+            frequencyPartialSegment = 0;
+        } else if (afterLastPoint) {
+            partialSegment = partialPointCount - 2;
+            frequencyPartialSegment = partialSegment;
+        } else {
+            // Note time is monotonic between note starts. Advance this voice's
+            // cursor instead of binary-searching the same measured time axis
+            // on every render chunk. >= preserves upper_bound's right-hand
+            // segment choice when seconds lands exactly on an interior knot.
+            while (partialSegment < partialPointCount - 2
+                   && seconds >= partialTimes[partialSegment + 1]) {
+                ++partialSegment;
+            }
+            frequencyPartialSegment = partialSegment;
+            const int hi = partialSegment + 1;
             const float span = std::max(
                 1e-6f, partialTimes[hi] - partialTimes[partialSegment]);
             partialFraction = std::clamp(
