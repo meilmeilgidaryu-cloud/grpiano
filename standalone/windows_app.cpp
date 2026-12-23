@@ -3019,9 +3019,10 @@ private:
         keyboardKeyRects.fill(RECT{});
 
         int totalWhiteKeys = 0;
-        for (int note = 21; note <= 108; ++note)
+        for (int note = 21; note <= 108; ++note) {
             if (isWhiteKey(note))
                 ++totalWhiteKeys;
+        }
         if (totalWhiteKeys == 0)
             return;
 
@@ -3055,8 +3056,8 @@ private:
         const RECT keyboard = keyboardArea(client);
         HGDIOBJ oldPen = SelectObject(dc, uiKeyBorderPen);
 
-        // Cached note rectangles remove repeated 88-key scans from every
-        // paint and mouse hit-test. White keys are painted before black keys.
+        // Cached note rectangles avoid rebuilding 88 key positions on every
+        // repaint. Draw white keys first, then their shorter black-key overlays.
         for (int note = 21; note <= 108; ++note) {
             if (!isWhiteKey(note))
                 continue;
@@ -3071,14 +3072,34 @@ private:
         for (int note = 21; note <= 108; ++note) {
             if (isWhiteKey(note))
                 continue;
-            const RECT& rect = keyboardKe    int hitTestPiano(int x, int y) const {
-        const RECT keyboard = keyboardArea(RECT{0, 0,
-            cachedKeyboardClientWidth, cachedKeyboardClientHeight});
+            const RECT& rect = keyboardKeyRects[static_cast<size_t>(note)];
+            if (rect.right <= rect.left)
+                continue;
+            const bool active = computerHeldNotes[static_cast<size_t>(note)] ||
+                                mouseHeldNote == note;
+            FillRect(dc, &rect, active ? uiKeyActiveBrush : uiKeyBlackBrush);
+            Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
+        }
+
+        SelectObject(dc, oldPen);
+        drawText(dc, L"A0", RECT{keyboard.left, keyboard.bottom + 5,
+            keyboard.left + 42, keyboard.bottom + 20}, RGB(132, 154, 180), uiSmallFont);
+        drawText(dc, L"C4", RECT{(keyboard.left + keyboard.right) / 2 - 18,
+            keyboard.bottom + 5, (keyboard.left + keyboard.right) / 2 + 18,
+            keyboard.bottom + 20}, RGB(132, 154, 180), uiSmallFont,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawText(dc, L"C8", RECT{keyboard.right - 42, keyboard.bottom + 5,
+            keyboard.right, keyboard.bottom + 20}, RGB(132, 154, 180), uiSmallFont,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    int hitTestPiano(int x, int y) const {
+        const RECT keyboard = cachedKeyboardArea;
         if (x < keyboard.left || x >= keyboard.right ||
             y < keyboard.top || y >= keyboard.bottom)
             return -1;
 
-        // Black keys sit above white keys and therefore get hit-tested first.
+        // Black keys overlap white keys and must receive mouse priority.
         for (int note = 21; note <= 108; ++note) {
             if (isWhiteKey(note))
                 continue;
@@ -3100,7 +3121,7 @@ private:
         if (hwnd == nullptr)
             return;
         RECT dirty = cachedKeyboardArea;
-        dirty.bottom += 22; // include the A0 / C4 / C8 range labels
+        dirty.bottom += 22;
         InvalidateRect(hwnd, &dirty, FALSE);
     }
 
