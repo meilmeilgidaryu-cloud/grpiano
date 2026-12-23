@@ -38,7 +38,9 @@ jobs:
       - name: Checkout pre-optimization baseline
         uses: actions/checkout@v4
         with:
-          ref: d4592526ade9a2d68ed857ffb93a0fd7d8d21c69
+          # Compare this commit to its direct predecessor so each A/B run
+          # isolates the change introduced by the current push.
+          ref: ${{ github.event.before || github.sha }}
           path: baseline-src
 
       - uses: actions/setup-python@v5
