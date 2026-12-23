@@ -46,14 +46,17 @@ std::string utf8FromWide(const std::wstring& value) {
         value.data(), sourceLength, nullptr, 0, nullptr, nullptr);
     if (required <= 0)
         return {};
-    std::string result(static_cast<std::size_t>(required), '\\0');
+    std::string result(static_cast<std::size_t>(required), char {});
     const int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
         value.data(), sourceLength, result.data(), required, nullptr, nullptr);
     return written == required ? result : std::string {};
 }
 
 std::string csvEscapeField(const std::string& value) {
-    if (value.find_first_of(",\\\"\\r\\n") == std::string::npos)
+    if (value.find(',') == std::string::npos &&
+        value.find('"') == std::string::npos &&
+        value.find('\r') == std::string::npos &&
+        value.find('\n') == std::string::npos)
         return value;
     std::string escaped;
     escaped.reserve(value.size() + 2);
