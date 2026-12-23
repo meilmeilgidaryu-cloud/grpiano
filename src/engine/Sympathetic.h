@@ -14,8 +14,6 @@ class Sympathetic {
 public:
     static constexpr int kStrings = PianoModel::keys();
     static constexpr int kLowest = 21;
-    static_assert((kStrings % 8) == 0,
-                  "Sympathetic SIMD groups require a key count divisible by eight.");
 
     void prepare(double rate, double sustainScale = 1.0) {
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
@@ -91,7 +89,6 @@ public:
         // The first group in each accumulation bank writes all active
         // samples before later groups add to them. No full 2 KiB clear needed.
         alignas(32) float acc[2][kChunk][8];
-        const F8 blockLength = F8::set(float(n));
 
         for (int i = 0; i < kStrings; i += 8) {
             F8 x  = F8::load(&re[i]);
@@ -121,11 +118,14 @@ public:
             }
             x.store(&re[i]);
             y.store(&im[i]);
-            // Commit all eight coefficient lanes using the step vectors that
-            // were already loaded for the resonator update above.
-            (F8::load(&cr[i]) + dc * blockLength).store(&cr[i]);
-            (F8::load(&ci[i]) + ds * blockLength).store(&ci[i]);
-            (F8::load(&drive[i]) + dd * blockLength).store(&drive[i]);
+            // Commit coefficient ramps
+            for (int lane = 0; lane < 8; ++lane) {
+                const int index = i + lane;
+                if (index >= kStrings) break;
+                cr[index]    += stepCr[index] * float(n);
+                ci[index]    += stepCi[index] * float(n);
+                drive[index] += stepDrive[index] * float(n);
+            }
         }
 
         for (int k = 0; k < n; ++k) {
