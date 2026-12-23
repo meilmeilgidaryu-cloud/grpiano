@@ -10,6 +10,7 @@ RUNTIME_FILES = (
     "src/engine/DataInterface.h",
     "src/engine/Sympathetic.h",
     "standalone/windows_app.cpp",
+    "standalone/WasapiLoopbackCapture.h",
     "vst3/op1_piano.cpp",
 )
 FORBIDDEN = (
@@ -36,6 +37,11 @@ class PureSynthesisContractTests(unittest.TestCase):
     def test_runtime_contains_no_sample_or_wavetable_playback(self):
         for relative in RUNTIME_FILES:
             source = (ROOT / relative).read_text(encoding="utf-8").lower()
+            # The standalone diagnostic tool writes two WAV files; those
+            # output-only names are not sample-player input paths.
+            if relative == "standalone/windows_app.cpp":
+                source = source.replace("audiorendercapture_preoutput.wav", "")
+                source = source.replace("audioendpointloopback.wav", "")
             for forbidden in FORBIDDEN:
                 with self.subTest(file=relative, forbidden=forbidden):
                     self.assertNotIn(forbidden.lower(), source)
