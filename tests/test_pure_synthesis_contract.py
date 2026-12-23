@@ -46,7 +46,7 @@ class PureSynthesisContractTests(unittest.TestCase):
             for forbidden in FORBIDDEN:
                 with self.subTest(file=relative, forbidden=forbidden):
                     if forbidden.lower() in (".wav", ".aiff", ".flac"):
-                        extension_pattern = re.escape(forbidden.lower()) + r"(?=[\\"'\\s/\\\\]|$)"
+                        extension_pattern = re.escape(forbidden.lower()) + r"""(?=["'/\s]|$)"""
                         self.assertNotRegex(source, extension_pattern)
                     else:
                         self.assertNotIn(forbidden.lower(), source)
