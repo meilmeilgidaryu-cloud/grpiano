@@ -46,6 +46,7 @@ def main() -> int:
         "buffer_budget_ms", "baseline_mean_ms", "optimized_mean_ms", "mean_change_pct",
         "baseline_p50_ms", "optimized_p50_ms", "p50_change_pct",
         "baseline_p95_ms", "optimized_p95_ms", "p95_change_pct",
+        "baseline_p99_ms", "optimized_p99_ms", "p99_change_pct",
         "baseline_max_ms", "optimized_max_ms", "max_change_pct",
         "baseline_max_budget_pct", "optimized_max_budget_pct",
         "baseline_pcm_fnv64", "optimized_pcm_fnv64", "pcm_hash_match",
@@ -80,6 +81,7 @@ def main() -> int:
         after_mean = float(o["mean_ms"])
         before_p50, after_p50 = float(b["p50_ms"]), float(o["p50_ms"])
         before_p95, after_p95 = float(b["p95_ms"]), float(o["p95_ms"])
+        before_p99, after_p99 = float(b["p99_ms"]), float(o["p99_ms"])
         before_max, after_max = float(b["max_ms"]), float(o["max_ms"])
         mean_change = percent_change(before_mean, after_mean)
         mean_changes.append(mean_change)
@@ -99,6 +101,9 @@ def main() -> int:
             "baseline_p95_ms": before_p95,
             "optimized_p95_ms": after_p95,
             "p95_change_pct": percent_change(before_p95, after_p95),
+            "baseline_p99_ms": before_p99,
+            "optimized_p99_ms": after_p99,
+            "p99_change_pct": percent_change(before_p99, after_p99),
             "baseline_max_ms": before_max,
             "optimized_max_ms": after_max,
             "max_change_pct": percent_change(before_max, after_max),
@@ -127,8 +132,26 @@ def main() -> int:
             str(row["voices"]): round(float(row["mean_change_pct"]), 3)
             for row in output_rows
         },
+        "p95_render_time_change_pct_by_voice_count": {
+            str(row["voices"]): round(float(row["p95_change_pct"]), 3)
+            for row in output_rows
+        },
+        "p99_render_time_change_pct_by_voice_count": {
+            str(row["voices"]): round(float(row["p99_change_pct"]), 3)
+            for row in output_rows
+        },
+        "max_render_time_change_pct_by_voice_count": {
+            str(row["voices"]): round(float(row["max_change_pct"]), 3)
+            for row in output_rows
+        },
         "mean_render_time_change_pct_overall": round(
             sum(mean_changes) / len(mean_changes), 3
+        ),
+        "p95_render_time_change_pct_overall": round(
+            sum(float(row["p95_change_pct"]) for row in output_rows) / len(output_rows), 3
+        ),
+        "p99_render_time_change_pct_overall": round(
+            sum(float(row["p99_change_pct"]) for row in output_rows) / len(output_rows), 3
         ),
         "interpretation": (
             "Negative percentage means the optimized renderer is faster. "
