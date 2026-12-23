@@ -312,54 +312,26 @@ public:
         }
 
         // ---- Additive oscillators (AVX2 8-wide with FMA complex multiply) ----
-        // Accumulator: [L/R][sample][lane 0..7] kept in registers as much as possible
-        alignas(32) float accum[2][kChunk][8] = {};
-
-        for (int i = 0; i < used; i += 8) {
-            F8 x = F8::load(&re[i]);
-            F8 y = F8::load(&im[i]);
-            const F8 c = F8::load(&cr[i]);
-            const F8 s = F8::load(&ci[i]);
-            const F8 glv = F8::load(&gl[i]);
-            const F8 grv = F8::load(&gr[i]);
-            const F8 bg  = F8::load(&baseGain[i]);
-
-            // Pre-gather partial indices for the 8 lanes (stable across the block)
-            int pidx[8];
-            for (int lane = 0; lane < 8; ++lane)
-                pidx[lane] = partialIndex[i + lane];
-
-            for (int k = 0; k < n; ++k) {
-                alignas(32) float laneGain[8];
-                for (int lane = 0; lane < 8; ++lane) {
-                    const int partial = pidx[lane];
-                    laneGain[lane] = partial >= 0
-                        ? partialEnvelope[partial][k] : 0.f;
-                }
-                const F8 env = F8::load(laneGain);
-                const F8 gain = env * bg;
-
-                // Resonator step with FMA: nx = x*c - y*s; y = x*s + y*c
-                F8::cplxMul(x, y, c, s);
-
-                // Stereo accumulate: y * pan * gain
-                const F8 leftAdd  = y * glv * gain;
-                const F8 rightAdd = y * grv * gain;
-                (F8::load(accum[0][k]) + leftAdd).store(accum[0][k]);
-                (F8::load(accum[1][k]) + rightAdd).store(accum[1][k]);
-            }
-            x.store(&re[i]);
-            y.store(&im[i]);
+        // The first oscillator group initializes every active sample/lane. Later
+        // groups accumulate into it, avoiding a per-voice 2 KiB scratch clear.
+        alignas(32) float accum[2][kChunk][8];
+        if (used > 0) {
+            renderOscillatorGroup<true>(0, n, partialEnvelope, accum);
+            for (int i = 8; i < used; i += 8)
+                renderOscillatorGroup<false>(i, n, partialEnvelope, accum);
         }
 
         // ---- Body modes + noise + stereo width (per sample) ----
         float peak = 0.f;
         for (int k = 0; k < n; ++k) {
-            // Horizontal sum of 8 oscillator lanes
+            // Horizontal sum of 8 oscillator lanes. No accumulator data
+            // is read when the note has no active additive partials.
             float l = 0.f, r = 0.f;
-            for (int lane = 0; lane < 8; ++lane) {
-                l += accum[0][k][lane];
-                r += accum[1][k][lane];
+            if (used > 0) {
+                for (int lane = 0; lane < 8; ++lane) {
+                    l += accum[0][k][lane];
+                    r += accum[1][k][lane];
+                }
             }
 
             // Body modes – process 8 at a time when possible
@@ -444,6 +416,52 @@ private:
         float x1 = 0.f, x2 = 0.f, y1 = 0.f, y2 = 0.f;
         uint32_t rng = 1;
     };
+
+    template <bool InitializeAccum>
+    inline void renderOscillatorGroup(
+        int i, int n,
+        const float (&partialEnvelope)[PianoModel::partials()][kChunk],
+        float (&accum)[2][kChunk][8]) {
+        F8 x = F8::load(&re[i]);
+        F8 y = F8::load(&im[i]);
+        const F8 c = F8::load(&cr[i]);
+        const F8 s = F8::load(&ci[i]);
+        const F8 glv = F8::load(&gl[i]);
+        const F8 grv = F8::load(&gr[i]);
+        const F8 bg  = F8::load(&baseGain[i]);
+
+        // Pre-gather partial indices for the 8 lanes (stable across the block).
+        int pidx[8];
+        for (int lane = 0; lane < 8; ++lane)
+            pidx[lane] = partialIndex[i + lane];
+
+        for (int k = 0; k < n; ++k) {
+            alignas(32) float laneGain[8];
+            for (int lane = 0; lane < 8; ++lane) {
+                const int partial = pidx[lane];
+                laneGain[lane] = partial >= 0
+                    ? partialEnvelope[partial][k] : 0.f;
+            }
+            const F8 env = F8::load(laneGain);
+            const F8 gain = env * bg;
+
+            // Resonator step with FMA: nx = x*c - y*s; y = x*s + y*c.
+            F8::cplxMul(x, y, c, s);
+
+            // First group stores; following groups add to the same sample lanes.
+            const F8 leftAdd  = y * glv * gain;
+            const F8 rightAdd = y * grv * gain;
+            if constexpr (InitializeAccum) {
+                leftAdd.store(accum[0][k]);
+                rightAdd.store(accum[1][k]);
+            } else {
+                (F8::load(accum[0][k]) + leftAdd).store(accum[0][k]);
+                (F8::load(accum[1][k]) + rightAdd).store(accum[1][k]);
+            }
+        }
+        x.store(&re[i]);
+        y.store(&im[i]);
+    }
 
     PianoModel::Interp measured {};
     // 32-byte aligned oscillator state for AVX2 loads/stores
