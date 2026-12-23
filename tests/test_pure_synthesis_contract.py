@@ -212,6 +212,25 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("renderedPcm != referencePcm", body)
         self.assertIn("testRenderer->renderPcm16(blockPcm.data(), frames)", body)
 
+    def test_standalone_wasapi_backend_uses_event_driven_output_and_real_pcm_conversion(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        backend = (ROOT / "standalone/WasapiRenderOutput.h").read_text(encoding="utf-8")
+        self.assertIn("kAudioBackendWasapiShared", source)
+        self.assertIn("kAudioBackendWasapiExclusive", source)
+        self.assertIn("void wasapiRenderWorker()", source)
+        self.assertIn("output.currentPadding(padding)", source)
+        self.assertIn("output.getBuffer(available, &destination)", source)
+        self.assertIn("output.releaseBuffer(available)", source)
+        self.assertIn("renderAudioSamples(pcm.data(), chunk)", source)
+        self.assertIn("output.convertPcm16", source)
+        self.assertIn("AUDCLNT_SHAREMODE_SHARED", backend)
+        self.assertIn("AUDCLNT_SHAREMODE_EXCLUSIVE", backend)
+        self.assertIn("AUDCLNT_STREAMFLAGS_EVENTCALLBACK", backend)
+        self.assertIn("WAVE_FORMAT_PCM", backend)
+        self.assertIn("KSDATAFORMAT_SUBTYPE_IEEE_FLOAT", backend)
+        self.assertIn("KSDATAFORMAT_SUBTYPE_PCM", backend)
+        self.assertIn("AUDCLNT_E_UNSUPPORTED_FORMAT", backend)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
