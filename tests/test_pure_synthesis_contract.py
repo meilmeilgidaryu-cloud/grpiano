@@ -236,7 +236,7 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("bool start(double durationSeconds, std::wstring endpointId = {})", loopback)
         self.assertIn("enumerator->GetDevice(endpointId.c_str(), device.put())", loopback)
         self.assertIn("wasapiLoopback.start(13.0, automaticDiagnosticLoopbackEndpointId)", source)
-        self.assertIn("automaticDiagnosticLoopbackEndpointId = ", source)
+        self.assertIn("automaticDiagnosticLoopbackEndpointId =", source)
         self.assertIn('csv << "wasapi_loopback_endpoint_selection,"', source)
         self.assertIn("selectedAudioBackend == kAudioBackendWasapiShared ? L\"CHUNK\" : L\"BUFFER\"", source)
         self.assertIn("frames_per_render_chunk", source)
