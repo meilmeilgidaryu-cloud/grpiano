@@ -191,6 +191,14 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("Advance coefficient ramps even for silent resonators", process)
         self.assertIn("if (bankInitialized[bank])", process)
 
+    def test_renderer_comparison_reports_p99_deltas(self):
+        source = (ROOT / "tools/compare_render_benchmark.py").read_text(encoding="utf-8")
+        self.assertIn('"baseline_p99_ms", "optimized_p99_ms", "p99_change_pct"', source)
+        self.assertIn('before_p99, after_p99 = float(b["p99_ms"]), float(o["p99_ms"])', source)
+        self.assertIn('"p99_change_pct": percent_change(before_p99, after_p99)', source)
+        self.assertIn('"p99_render_time_change_pct_by_voice_count"', source)
+        self.assertIn('"p99_render_time_change_pct_overall"', source)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
