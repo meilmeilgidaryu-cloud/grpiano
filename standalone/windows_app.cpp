@@ -792,14 +792,27 @@ private:
     }
 
     void setAudioReadyStatus() {
-        wchar_t text[384] {};
+        wchar_t text[448] {};
         const double periodMs = 1000.0 * double(audioFramesPerBuffer) / kAudioRate;
         const wchar_t* driver = audioBackend == kAudioBackendWinMM
             ? L"WinMM" : audioBackend == kAudioBackendWasapiShared
                 ? L"WASAPI Shared" : audioBackend == kAudioBackendWasapiExclusive
                     ? L"WASAPI Exclusive" : L"ASIO";
-        swprintf_s(text, L"READY  |  %ls  |  %ls  |  48 kHz stereo  |  %d frames  |  %.2f ms",
-                   driver, audioDeviceName.c_str(), audioFramesPerBuffer, periodMs);
+        if (audioBackend == kAudioBackendWasapiShared ||
+            audioBackend == kAudioBackendWasapiExclusive) {
+            const UINT32 endpointFrames =
+                wasapiActualBufferFrames.load(std::memory_order_acquire);
+            const double endpointMs = 1000.0 * double(endpointFrames) / kAudioRate;
+            const UINT16 bits = wasapiFormatBits.load(std::memory_order_acquire);
+            const bool floating = wasapiFormatFloat.load(std::memory_order_acquire);
+            swprintf_s(text,
+                L"READY  |  %ls  |  %ls  |  48 kHz stereo %u-bit %ls  |  endpoint %u frames / %.2f ms  |  render chunk %d",
+                driver, audioDeviceName.c_str(), bits, floating ? L"float" : L"PCM",
+                endpointFrames, endpointMs, audioFramesPerBuffer);
+        } else {
+            swprintf_s(text, L"READY  |  %ls  |  %ls  |  48 kHz stereo  |  %d frames  |  %.2f ms",
+                       driver, audioDeviceName.c_str(), audioFramesPerBuffer, periodMs);
+        }
         setStatus(text);
     }
 
