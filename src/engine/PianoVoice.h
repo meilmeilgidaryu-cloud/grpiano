@@ -362,6 +362,9 @@ public:
             const float envK = noteEnvelope[k];
 #if defined(FMVST_SIMD_AVX2)
             {
+                // Broadcast the per-sample envelope once, then reuse it
+                // across all three 8-mode groups for this sample.
+                const F8 bodyEnvelope = F8::set(envK);
                 // Pad body arrays are multiples of 8
                 for (int m = 0; m < kBody; m += 8) {
                     F8 br = F8::load(&bre[m]);
@@ -370,7 +373,7 @@ public:
                     const F8 bs = F8::load(&bci[m]);
                     const F8 bl = F8::load(&bodyLeft[m]);
                     const F8 brt = F8::load(&bodyRight[m]);
-                    const F8 mode = bi * F8::set(envK);
+                    const F8 mode = bi * bodyEnvelope;
                     l += (mode * bl).hadd();
                     r += (mode * brt).hadd();
                     F8::cplxMul(br, bi, bc, bs);
