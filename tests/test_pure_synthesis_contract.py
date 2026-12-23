@@ -277,7 +277,7 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("if (diagnosticsWritten || !audioInitializationAttempted)", source)
         self.assertIn("audioInitializationAttempted = true", source)
         self.assertIn('metric("audio_initialization_attempted"', source)
-        self.assertIn('metric("audio_stream_started"', source)
+        self.assertIn('metric("audio_session_opened"', source)
         self.assertIn("stopAudio();", source)
         self.assertIn("Could not create Windows audio worker event", source)
         self.assertIn("WAVE_FORMAT_PCM", backend)
