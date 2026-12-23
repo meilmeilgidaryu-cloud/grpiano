@@ -1626,16 +1626,27 @@ private:
             audioPrimed.store(true, std::memory_order_release);
             HANDLE stopEvent = audioWakeEvent.load(std::memory_order_acquire);
             HANDLE events[2] = {stopEvent, output.eventHandle()};
+            constexpr DWORD kMaximumConsecutiveEventTimeouts = 3;
+            DWORD consecutiveWaitTimeouts = 0;
             while (audioRunning.load(std::memory_order_acquire)) {
                 const DWORD waitResult = WaitForMultipleObjects(2, events, FALSE, 2000);
                 if (waitResult == WAIT_OBJECT_0)
                     break;
-                if (waitResult == WAIT_TIMEOUT)
+                if (waitResult == WAIT_TIMEOUT) {
+                    // A healthy 48 kHz endpoint signals far more frequently than
+                    // two seconds. Tolerate brief scheduler stalls, but do not
+                    // leave the render worker blocked forever after device loss.
+                    if (++consecutiveWaitTimeouts >= kMaximumConsecutiveEventTimeouts) {
+                        result = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+                        break;
+                    }
                     continue;
+                }
                 if (waitResult != WAIT_OBJECT_0 + 1) {
                     result = HRESULT_FROM_WIN32(GetLastError());
                     break;
                 }
+                consecutiveWaitTimeouts = 0;
 
                 UINT32 padding = 0;
                 result = output.currentPadding(padding);

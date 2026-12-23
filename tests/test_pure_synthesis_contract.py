@@ -282,6 +282,20 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("Could not create Windows audio worker event", source)
         self.assertIn("WAVE_FORMAT_PCM", backend)
 
+    def test_wasapi_render_worker_exits_after_repeated_missing_device_events(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        begin = source.index("void wasapiRenderWorker()")
+        end = source.index("static void CALLBACK waveOutCallback", begin)
+        worker = source[begin:end]
+        self.assertIn("constexpr DWORD kMaximumConsecutiveEventTimeouts = 3;", worker)
+        self.assertIn("DWORD consecutiveWaitTimeouts = 0;", worker)
+        self.assertIn("++consecutiveWaitTimeouts >= kMaximumConsecutiveEventTimeouts", worker)
+        self.assertIn("result = HRESULT_FROM_WIN32(WAIT_TIMEOUT);", worker)
+        self.assertIn("consecutiveWaitTimeouts = 0;", worker)
+        self.assertIn("output.stop();", worker)
+        self.assertIn("audioRunning.store(false, std::memory_order_release);", worker)
+
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
