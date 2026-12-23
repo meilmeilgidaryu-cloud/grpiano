@@ -144,6 +144,7 @@ jobs:
               [string]$Executable,
               [string]$WorkingDirectory,
               [string]$OutputCsv,
+              [string]$OutputTailCsv,
               [string]$Label
             )
             $process = Start-Process -FilePath $Executable -ArgumentList '--benchmark' -WorkingDirectory $WorkingDirectory -Wait -PassThru -NoNewWindow
@@ -151,22 +152,31 @@ jobs:
             $generatedCsv = Join-Path $WorkingDirectory 'AudioRenderBenchmark.csv'
             if (!(Test-Path $generatedCsv)) { throw "$Label benchmark CSV is missing." }
             Copy-Item $generatedCsv $OutputCsv -Force
+            $tailCsv = Join-Path $WorkingDirectory 'AudioReleaseTailBenchmark.csv'
+            if (!(Test-Path $tailCsv)) { throw "$Label release-tail benchmark CSV is missing." }
+            Copy-Item $tailCsv $OutputTailCsv -Force
           }
 
           # Alternate order across repetitions to reduce frequency/thermal/order bias.
-          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-1.csv' 'Baseline run 1'
-          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-1.csv' 'Optimized run 1'
-          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-2.csv' 'Optimized run 2'
-          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-2.csv' 'Baseline run 2'
-          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-3.csv' 'Baseline run 3'
-          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-3.csv' 'Optimized run 3'
+          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-1.csv' 'Baseline-Tail-Run-1.csv' 'Baseline run 1'
+          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-1.csv' 'Optimized-Tail-Run-1.csv' 'Optimized run 1'
+          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-2.csv' 'Optimized-Tail-Run-2.csv' 'Optimized run 2'
+          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-2.csv' 'Baseline-Tail-Run-2.csv' 'Baseline run 2'
+          Invoke-RendererBenchmark $baselineExe $baselineWorking 'Baseline-Run-3.csv' 'Baseline-Tail-Run-3.csv' 'Baseline run 3'
+          Invoke-RendererBenchmark $optimizedExe $optimizedWorking 'Optimized-Run-3.csv' 'Optimized-Tail-Run-3.csv' 'Optimized run 3'
 
           python optimized-src/tools/aggregate_render_benchmark.py --output Baseline-AudioRenderBenchmark.csv Baseline-Run-1.csv Baseline-Run-2.csv Baseline-Run-3.csv
           if ($LASTEXITCODE -ne 0) { throw 'Baseline repeat aggregation failed.' }
           python optimized-src/tools/aggregate_render_benchmark.py --output Optimized-AudioRenderBenchmark.csv Optimized-Run-1.csv Optimized-Run-2.csv Optimized-Run-3.csv
           if ($LASTEXITCODE -ne 0) { throw 'Optimized repeat aggregation failed.' }
+          python optimized-src/tools/aggregate_render_benchmark.py --output Baseline-ReleaseTailBenchmark.csv Baseline-Tail-Run-1.csv Baseline-Tail-Run-2.csv Baseline-Tail-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline release-tail aggregation failed.' }
+          python optimized-src/tools/aggregate_render_benchmark.py --output Optimized-ReleaseTailBenchmark.csv Optimized-Tail-Run-1.csv Optimized-Tail-Run-2.csv Optimized-Tail-Run-3.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized release-tail aggregation failed.' }
           Get-Content 'Baseline-AudioRenderBenchmark.csv'
           Get-Content 'Optimized-AudioRenderBenchmark.csv'
+          Get-Content 'Baseline-ReleaseTailBenchmark.csv'
+          Get-Content 'Optimized-ReleaseTailBenchmark.csv'
 
       - name: Validate benchmark CSVs and exact PCM parity
         shell: pwsh
@@ -175,10 +185,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Baseline benchmark CSV validation failed.' }
           python optimized-src/tools/validate_render_benchmark.py Optimized-AudioRenderBenchmark.csv
           if ($LASTEXITCODE -ne 0) { throw 'Optimized benchmark CSV validation failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Baseline-ReleaseTailBenchmark.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline release-tail CSV validation failed.' }
+          python optimized-src/tools/validate_render_benchmark.py Optimized-ReleaseTailBenchmark.csv
+          if ($LASTEXITCODE -ne 0) { throw 'Optimized release-tail CSV validation failed.' }
           python optimized-src/tools/compare_render_benchmark.py Baseline-AudioRenderBenchmark.csv Optimized-AudioRenderBenchmark.csv --output RendererPerformanceComparison.csv --summary RendererPerformanceSummary.json
           if ($LASTEXITCODE -ne 0) { throw 'A/B comparison failed: PCM parity or benchmark compatibility mismatch.' }
+          python optimized-src/tools/compare_render_benchmark.py Baseline-ReleaseTailBenchmark.csv Optimized-ReleaseTailBenchmark.csv --output ReleaseTailPerformanceComparison.csv --summary ReleaseTailPerformanceSummary.json
+          if ($LASTEXITCODE -ne 0) { throw 'Release-tail A/B comparison failed: PCM parity or benchmark compatibility mismatch.' }
           Get-Content RendererPerformanceComparison.csv
           Get-Content RendererPerformanceSummary.json
+          Get-Content ReleaseTailPerformanceComparison.csv
+          Get-Content ReleaseTailPerformanceSummary.json
 
       - name: Upload same-runner performance comparison
         if: always()
@@ -188,9 +206,15 @@ jobs:
           path: |
             Baseline-Run-*.csv
             Optimized-Run-*.csv
+            Baseline-Tail-Run-*.csv
+            Optimized-Tail-Run-*.csv
             Baseline-AudioRenderBenchmark.csv
             Optimized-AudioRenderBenchmark.csv
+            Baseline-ReleaseTailBenchmark.csv
+            Optimized-ReleaseTailBenchmark.csv
             RendererPerformanceComparison.csv
             RendererPerformanceSummary.json
+            ReleaseTailPerformanceComparison.csv
+            ReleaseTailPerformanceSummary.json
           if-no-files-found: ignore
           retention-days: 30
