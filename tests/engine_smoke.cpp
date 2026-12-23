@@ -1,4 +1,5 @@
 #include "src/engine/Piano.h"
+#include "src/engine/VoiceThreadPool.h"
 #include "src/dsp/Effects.h"
 #include "src/dsp/CpuFeatures.h"
 
@@ -15,10 +16,44 @@ bool finiteBuffer(const float* values, int count) {
     for (int i = 0; i < count; ++i) if (!std::isfinite(values[i])) return false;
     return true;
 }
+
+struct VoicePoolTestState {
+    std::atomic<int> next {0};
+    std::array<std::atomic<unsigned>, 512> visits {};
+};
+
+void countVoicePoolTasks(void* opaque, unsigned, unsigned) noexcept {
+    auto& state = *static_cast<VoicePoolTestState*>(opaque);
+    for (;;) {
+        const int index = state.next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= static_cast<int>(state.visits.size()))
+            return;
+        state.visits[static_cast<std::size_t>(index)].fetch_add(
+            1, std::memory_order_relaxed);
+    }
+}
 }
 
 int main() {
     using namespace fmvst;
+
+    VoiceThreadPool voicePool;
+    voicePool.prepare();
+    check(voicePool.workerCount() >= 1 &&
+          voicePool.workerCount() <= VoiceThreadPool::kMaxBackgroundWorkers + 1,
+          "voice worker pool uses a bounded number of persistent workers");
+    VoicePoolTestState poolState;
+    voicePool.run(&countVoicePoolTasks, &poolState);
+    bool allPoolTasksVisitedOnce = true;
+    for (const auto& visitCount : poolState.visits)
+        allPoolTasksVisitedOnce = allPoolTasksVisitedOnce &&
+            visitCount.load(std::memory_order_relaxed) == 1u;
+    check(allPoolTasksVisitedOnce,
+          "voice worker pool completes each scheduled voice task exactly once");
+    voicePool.shutdown();
+    check(voicePool.workerCount() == 1,
+          "voice worker pool returns to serial mode after shutdown");
+
     const auto cpu = detectCpuRuntimeFeatures();
     check(cpu.supportsAvx2Fma3(),
           "Windows Release runner exposes AVX2, FMA3, OSXSAVE and enabled XCR0 YMM state");
