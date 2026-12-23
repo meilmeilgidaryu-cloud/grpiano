@@ -63,6 +63,9 @@ public:
         activePartialMask.fill(0);
         activePartialCount = 0;
         blocks = 0;
+        // Keep the first compaction at least 24 render chunks after note-on,
+        // then spread each voice's later maintenance over a 24-chunk cycle.
+        compactPhase = static_cast<int>(stamp % 24u);
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
         softAmt = std::clamp(softPedal, 0.f, 1.f);
@@ -426,8 +429,11 @@ public:
             active = false;
         } else if (t > static_cast<long>(sr * 18.5) && level < 3e-5f) {
             active = false;
-        } else if (++blocks >= 24) {
-            blocks = 0;
+        } else if (++blocks >= 24 + compactPhase) {
+            // Retain the phase after subtracting the shared 24-chunk period.
+            // This delays, but never advances, the first compaction and then
+            // distributes subsequent compaction work across voices.
+            blocks -= 24;
             compact();
         }
     }
@@ -528,7 +534,7 @@ private:
     double sr = 48000.0;
     double f0 = 440.0;
     long t = 0;
-    int count = 0, used = 0, blocks = 0;
+    int count = 0, used = 0, blocks = 0, compactPhase = 0;
     uint32_t rng = 1;
     float fade = 1.f, fadeStep = 0.f, masterGain = 0.f, softAmt = 0.f;
     bool damping = false;
