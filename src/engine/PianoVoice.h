@@ -560,8 +560,10 @@ private:
 
     void updateOscillatorFrequencies(float seconds) {
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
-        float measuredRatio[PianoModel::partials()] {};
-        float measuredStereo[PianoModel::partials()] {};
+        // Only harmonics referenced by live oscillator lanes are consumed
+        // below. Their unique index list is maintained at note-on/compaction.
+        float measuredRatio[PianoModel::partials()];
+        float measuredStereo[PianoModel::partials()];
 
         // Ratio and stereo share the same time axis. Find the segment once,
         // then interpolate both curves for every partial without repeated
@@ -586,7 +588,8 @@ private:
                 (seconds - partialTimes[partialSegment]) / span, 0.f, 1.f);
         }
 
-        for (int h = 0; h < PianoModel::partials(); ++h) {
+        for (int active = 0; active < activePartialCount; ++active) {
+            const int h = activePartialIndex[active];
             const auto& partial = measured.partial[h];
             if (beforeFirstPoint) {
                 measuredRatio[h] = partial.ratio[0];
