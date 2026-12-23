@@ -255,6 +255,7 @@ jobs:
             build/Testing/Temporary/LastTest.log
             vst3-validator.log
             AudioRenderBenchmark.csv
+            AudioReleaseTailBenchmark.csv
             BuildManifest.json
             SHA256SUMS.txt
           if-no-files-found: ignore
