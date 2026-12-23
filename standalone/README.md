@@ -29,17 +29,17 @@ This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support f
 
 ## Automatic diagnosis
 
-1. Select the intended Windows output device and buffer size in AUDIO OUTPUT, then press APPLY before starting the test.
-2. Close other applications that may play sound. WASAPI endpoint loopback records the shared Windows audio-engine mix, not only this piano.
+1. Select the intended WinMM, WASAPI Shared or WASAPI Exclusive driver, output device and buffer/render-chunk size, then press APPLY before starting the test.
+2. Close other applications that may play sound. WASAPI endpoint loopback records the Windows audio-engine mix, not only this piano. When WASAPI Shared or Exclusive is selected, it follows the selected endpoint; when WinMM is selected, it captures the default Windows multimedia render endpoint because the WinMM device index is not an MMDevice endpoint ID.
 3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then a 64-note chromatic stress chord spanning MIDI 21–84 across 16 MIDI channels, followed by its sustain release and long decay tail.
 4. Close the app after the test. This writes `AudioDiagnostics.csv` with live WinMM callback, render-worker, queue/refill and MMCSS measurements.
 
 The following files are written beside `Fmvst Piano.exe`:
 
-- `AudioRenderCapture_PreOutput.wav` — exact stereo PCM16 samples after piano rendering and conversion, immediately before submission to WinMM `waveOutWrite`.
-- `AudioEndpointLoopback.wav` — the default Windows multimedia render endpoint's shared-mode WASAPI audio-engine mix, captured separately in the endpoint's native mix format. It is **not** an analog recording from the physical DAC or speaker output.
+- `AudioRenderCapture_PreOutput.wav` — exact stereo PCM16 samples after piano rendering and before submission to the selected Windows output backend (WinMM or WASAPI).
+- `AudioEndpointLoopback.wav` — the selected WASAPI endpoint's shared-mode audio-engine mix when WASAPI is active, or the default Windows multimedia render endpoint when WinMM is active. The native endpoint mix format is preserved. It is **not** an analog recording from the physical DAC or speaker output.
 - `AudioAutoTest.csv` — sample rate, frame counts, endpoint format, capture status, note/chord timeline and per-segment PCM peak/RMS/nonzero percentage plus render p95/max milliseconds. The 64-voice held section and its release tail are reported separately.
-- `AudioDiagnostics.csv` — created when the app closes; includes callback and worker timing, refill latency, queue drops/contention, MMCSS and Windows audio error metrics.
+- `AudioDiagnostics.csv` — created when the app closes; includes driver/backend identity, negotiated WASAPI format and endpoint buffer, HRESULTs, worker timing, WinMM callback/refill metrics where applicable, queue drops/contention, and MMCSS state. Unicode endpoint names are written as UTF-8 CSV fields.
 
 If WASAPI loopback is unavailable, the app still saves the pre-output WAV and CSV and reports the loopback HRESULT. The loopback file begins shortly before the automated sequence to include its full playback and some decay tail. A hardware line-out comparison requires a separate physical capture input.
 
