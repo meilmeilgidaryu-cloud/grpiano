@@ -466,6 +466,8 @@ private:
                            wasapiLoopback.finished()) {
                     automaticDiagnosticFinished.store(false, std::memory_order_release);
                     const bool saved = writeAutomaticDiagnosticFiles();
+                    automaticDiagnosticLockout.store(false, std::memory_order_release);
+                    setDiagnosticControlsEnabled(true);
                     if (diagnosticButton != nullptr)
                         EnableWindow(diagnosticButton, TRUE);
                     setStatus(saved && automaticDiagnosticLoopbackSaved
@@ -599,6 +601,8 @@ private:
     }
 
     void handleSlider(HWND track) {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
         if (track == sustainTrack) {
             updateSustainLabel();
             const int value = static_cast<int>(SendMessageW(track, TBM_GETPOS, 0, 0));
@@ -617,6 +621,9 @@ private:
     }
 
     void handleCommand(int id, int notification) {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire) &&
+            id != kAutomaticDiagnosticButtonId)
+            return;
         if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
         } else if (id == 2202 && notification == BN_CLICKED) {
@@ -697,7 +704,8 @@ private:
         if (message != MIM_DATA)
             return;
         auto* self = reinterpret_cast<App*>(instance);
-        if (self == nullptr)
+        if (self == nullptr ||
+            self->automaticDiagnosticLockout.load(std::memory_order_acquire))
             return;
 
         const DWORD packed = static_cast<DWORD>(parameter1);
@@ -968,6 +976,19 @@ private:
         }
     }
 
+    void setDiagnosticControlsEnabled(bool enabled) {
+        if (midiCombo != nullptr)
+            EnableWindow(midiCombo, enabled);
+        for (const auto& slider : sliderData) {
+            if (slider.track != nullptr)
+                EnableWindow(slider.track, enabled);
+        }
+        if (sustainTrack != nullptr)
+            EnableWindow(sustainTrack, enabled);
+        if (softCheck != nullptr)
+            EnableWindow(softCheck, enabled);
+    }
+
     void startAutomaticDiagnostic() {
         if (!audioRunning.load(std::memory_order_acquire)) {
             setStatus(L"Automatic diagnosis requires active Windows audio output");
@@ -988,6 +1009,10 @@ private:
             return;
         }
 
+        // Release any notes already held by live input before locking controls.
+        releaseAllNotes();
+        automaticDiagnosticLockout.store(true, std::memory_order_release);
+        setDiagnosticControlsEnabled(false);
         automaticDiagnosticBlockIndex = 0;
         automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
         automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
@@ -1677,6 +1702,8 @@ private:
     }
 
     void handleMouseDown(int x, int y) {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
         const int note = hitTestPiano(x, y);
         if (note < 0)
             return;
@@ -1718,6 +1745,8 @@ private:
     }
 
     void handleKeyDown(WPARAM key, LPARAM flags) {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
         if (key == VK_SPACE && (flags & (1LL << 30)) == 0) {
             setSustainDepth(100);
             return;
@@ -1731,6 +1760,8 @@ private:
     }
 
     void handleKeyUp(WPARAM key) {
+        if (automaticDiagnosticLockout.load(std::memory_order_acquire))
+            return;
         if (key == VK_SPACE) {
             setSustainDepth(0);
             return;
@@ -1995,6 +2026,7 @@ private:
     win::WasapiLoopbackCapture wasapiLoopback;
     std::vector<short> automaticDiagnosticPcm;
     std::atomic<bool> automaticDiagnosticActive {false};
+    std::atomic<bool> automaticDiagnosticLockout {false};
     bool automaticDiagnosticWaitingForLoopback = false;
     bool automaticDiagnosticLoopbackSaved = false;
     std::atomic<bool> automaticDiagnosticFinished {false};
