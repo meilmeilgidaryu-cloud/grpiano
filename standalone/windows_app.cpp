@@ -10,6 +10,9 @@
 #include "src/dsp/Effects.h"
 #include "src/dsp/CpuFeatures.h"
 #include "WasapiLoopbackCapture.h"
+#include "WasapiRenderOutput.h"
+#include <functiondiscoverykeys_devpkey.h>
+#include <propidl.h>
 
 #include <algorithm>
 #include <array>
@@ -59,6 +62,15 @@ constexpr UINT kAudioBufferComboId = 2111;
 constexpr UINT kAudioApplyButtonId = 2112;
 constexpr UINT kAudioRefreshButtonId = 2113;
 constexpr UINT kMidiStatusLabelId = 2115;
+constexpr UINT kAudioBackendComboId = 2116;
+constexpr UINT kAudioDeviceLabelId = 2117;
+
+enum AudioBackend : int {
+    kAudioBackendWinMM = 0,
+    kAudioBackendWasapiShared = 1,
+    kAudioBackendWasapiExclusive = 2,
+    kAudioBackendAsio = 3
+};
 
 enum ParameterId {
     kBrightness = 1,
@@ -525,7 +537,7 @@ private:
                 return 0;
 
             case WM_TIMER:
-                if (audioError.load() != MMSYSERR_NOERROR) {
+                if (audioOutputFailed()) {
                     setStatus(L"Audio output stopped. Close and reopen the app.");
                 } else if (automaticDiagnosticWaitingForLoopback &&
                            (wasapiLoopback.ready() || wasapiLoopback.finished())) {
@@ -606,18 +618,31 @@ private:
             return child;
         };
 
-        audioOutputLabel = makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 20, 100, 24, 2103);
+        audioOutputLabel = makeChild(0, L"STATIC", L"DRIVER", SS_LEFT, 24, 20, 96, 24, 2103);
+        audioBackendCombo = makeChild(0, WC_COMBOBOXW, L"",
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
+            130, 16, 170, 240, kAudioBackendComboId);
+        SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"Windows (WinMM)"));
+        SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"WASAPI Shared"));
+        SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"WASAPI Exclusive"));
+        SendMessageW(audioBackendCombo, CB_ADDSTRING, 0,
+                     reinterpret_cast<LPARAM>(L"ASIO (SDK/license pending)"));
+        SendMessageW(audioBackendCombo, CB_SETCURSEL, audioBackend, 0);
+        audioDeviceLabel = makeChild(0, L"STATIC", L"DEVICE", SS_LEFT, 310, 20, 70, 24, kAudioDeviceLabelId);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
-            130, 16, 430, 240, kAudioDeviceComboId);
-        audioBufferLabel = makeChild(0, L"STATIC", L"BUFFER", SS_LEFT, 578, 20, 58, 24, 2109);
+            380, 16, 270, 240, kAudioDeviceComboId);
+        audioBufferLabel = makeChild(0, L"STATIC", L"BUFFER", SS_LEFT, 658, 20, 58, 24, 2109);
         audioBufferCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
-            640, 16, 130, 220, kAudioBufferComboId);
+            716, 16, 112, 220, kAudioBufferComboId);
         audioApplyButton = makeChild(0, L"BUTTON", L"APPLY",
-            BS_OWNERDRAW | WS_TABSTOP, 785, 16, 88, 28, kAudioApplyButtonId);
+            BS_OWNERDRAW | WS_TABSTOP, 838, 16, 62, 28, kAudioApplyButtonId);
         audioRefreshButton = makeChild(0, L"BUTTON", L"REFRESH",
-            BS_OWNERDRAW | WS_TABSTOP, 884, 16, 86, 28, kAudioRefreshButtonId);
+            BS_OWNERDRAW | WS_TABSTOP, 910, 16, 62, 28, kAudioRefreshButtonId);
         statusLabel = makeChild(0, L"STATIC", L"Opening Windows audio output...",
             SS_LEFT, 24, 51, 1000, 22, 2114);
 
@@ -682,24 +707,29 @@ private:
             return;
 
         const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
-        const int refreshWidth = 82;
-        const int applyWidth = 88;
-        const int gap = 10;
+        const int refreshWidth = 72;
+        const int applyWidth = 66;
+        const int gap = 8;
         const int rightMargin = 24;
-        const int refreshX = std::max(820, width - rightMargin - refreshWidth);
+        const int refreshX = std::max(900, width - rightMargin - refreshWidth);
         const int applyX = refreshX - gap - applyWidth;
-        const int bufferX = applyX - gap - 130;
-        const int bufferLabelX = bufferX - 68;
-        const int deviceWidth = std::max(260, bufferLabelX - 12 - 130);
+        const int bufferX = applyX - gap - 112;
+        const int bufferLabelX = bufferX - 58;
+        const int deviceX = 380;
+        const int deviceWidth = std::max(180, bufferLabelX - 12 - deviceX);
 
         if (audioOutputLabel != nullptr)
-            SetWindowPos(audioOutputLabel, nullptr, 24, 20, 100, 24, flags);
+            SetWindowPos(audioOutputLabel, nullptr, 24, 20, 96, 24, flags);
+        if (audioBackendCombo != nullptr)
+            SetWindowPos(audioBackendCombo, nullptr, 130, 16, 170, 240, flags);
+        if (audioDeviceLabel != nullptr)
+            SetWindowPos(audioDeviceLabel, nullptr, 310, 20, 70, 24, flags);
         if (audioDeviceCombo != nullptr)
-            SetWindowPos(audioDeviceCombo, nullptr, 130, 16, deviceWidth, 240, flags);
+            SetWindowPos(audioDeviceCombo, nullptr, deviceX, 16, deviceWidth, 240, flags);
         if (audioBufferLabel != nullptr)
             SetWindowPos(audioBufferLabel, nullptr, bufferLabelX, 20, 58, 24, flags);
         if (audioBufferCombo != nullptr)
-            SetWindowPos(audioBufferCombo, nullptr, bufferX, 16, 130, 220, flags);
+            SetWindowPos(audioBufferCombo, nullptr, bufferX, 16, 112, 220, flags);
         if (audioApplyButton != nullptr)
             SetWindowPos(audioApplyButton, nullptr, applyX, 16, applyWidth, 28, flags);
         if (audioRefreshButton != nullptr)
@@ -843,7 +873,16 @@ private:
         if (automaticDiagnosticLockout.load(std::memory_order_acquire) &&
             id != kAutomaticDiagnosticButtonId)
             return;
-        if ((id == kAudioDeviceComboId || id == kAudioBufferComboId) &&
+        if (id == kAudioBackendComboId && notification == CBN_SELCHANGE) {
+            const LRESULT selected = SendMessageW(audioBackendCombo, CB_GETCURSEL, 0, 0);
+            if (selected >= kAudioBackendWinMM && selected <= kAudioBackendAsio) {
+                audioBackend = static_cast<AudioBackend>(selected);
+                refreshAudioDevices();
+            }
+            setStatus(audioBackend == kAudioBackendAsio
+                ? L"ASIO requires the separately licensed Steinberg ASIO SDK; this build does not enable it"
+                : L"Audio driver changed  |  Select an endpoint and press APPLY");
+        } else if ((id == kAudioDeviceComboId || id == kAudioBufferComboId) &&
             notification == CBN_SELCHANGE) {
             setStatus(L"Audio selection changed  |  Press APPLY to restart the output safely");
         } else if (id == kAudioApplyButtonId && notification == BN_CLICKED) {
@@ -878,6 +917,16 @@ private:
         audioDeviceName = savedName;
         audioDeviceId = static_cast<UINT>(
             GetPrivateProfileIntW(L"Audio", L"DeviceId", -1, settingsPath.c_str()));
+        const int savedBackend = static_cast<int>(
+            GetPrivateProfileIntW(L"Audio", L"Backend", kAudioBackendWinMM,
+                                  settingsPath.c_str()));
+        audioBackend = savedBackend >= kAudioBackendWinMM && savedBackend <= kAudioBackendAsio
+            ? static_cast<AudioBackend>(savedBackend) : kAudioBackendWinMM;
+        SendMessageW(audioBackendCombo, CB_SETCURSEL, audioBackend, 0);
+        wchar_t savedEndpoint[512] {};
+        GetPrivateProfileStringW(L"Audio", L"EndpointId", L"", savedEndpoint,
+                                 static_cast<DWORD>(std::size(savedEndpoint)), settingsPath.c_str());
+        audioEndpointId = savedEndpoint;
         const int savedFrames = static_cast<int>(
             GetPrivateProfileIntW(L"Audio", L"BufferFrames", kAudioFrames,
                                   settingsPath.c_str()));
@@ -895,6 +944,11 @@ private:
         const std::wstring deviceId = audioDeviceId == WAVE_MAPPER
             ? L"-1" : std::to_wstring(audioDeviceId);
         const std::wstring frames = std::to_wstring(audioFramesPerBuffer);
+        const std::wstring backend = std::to_wstring(static_cast<int>(audioBackend));
+        WritePrivateProfileStringW(L"Audio", L"Backend", backend.c_str(),
+                                   settingsPath.c_str());
+        WritePrivateProfileStringW(L"Audio", L"EndpointId", audioEndpointId.c_str(),
+                                   settingsPath.c_str());
         WritePrivateProfileStringW(L"Audio", L"DeviceName", audioDeviceName.c_str(),
                                    settingsPath.c_str());
         WritePrivateProfileStringW(L"Audio", L"DeviceId", deviceId.c_str(),
@@ -910,6 +964,7 @@ private:
         SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
         audioDeviceIds.clear();
         audioDeviceNames.clear();
+        audioEndpointIds.clear();
 
         const auto addDevice = [this](const wchar_t* name, UINT deviceId) {
             const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
@@ -922,40 +977,129 @@ private:
             audioDeviceNames.emplace_back(name);
         };
 
-        addDevice(L"Default Windows output", WAVE_MAPPER);
-        const UINT count = waveOutGetNumDevs();
-        for (UINT i = 0; i < count; ++i) {
-            WAVEOUTCAPSW caps {};
-            if (waveOutGetDevCapsW(static_cast<UINT_PTR>(i), &caps, sizeof(caps))
-                != MMSYSERR_NOERROR)
-                continue;
-            addDevice(caps.szPname, i);
+        if (audioBackend == kAudioBackendWinMM) {
+            addDevice(L"Default Windows output", WAVE_MAPPER);
+            const UINT count = waveOutGetNumDevs();
+            for (UINT i = 0; i < count; ++i) {
+                WAVEOUTCAPSW caps {};
+                if (waveOutGetDevCapsW(static_cast<UINT_PTR>(i), &caps, sizeof(caps))
+                    != MMSYSERR_NOERROR)
+                    continue;
+                addDevice(caps.szPname, i);
+            }
+        } else if (audioBackend == kAudioBackendWasapiShared ||
+                   audioBackend == kAudioBackendWasapiExclusive) {
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            const bool uninitializeCom = SUCCEEDED(com);
+            if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
+                setStatus(L"WASAPI endpoint enumeration could not initialize COM");
+                return;
+            }
+
+            win::WasapiComPtr<IMMDeviceEnumerator> enumerator;
+            win::WasapiComPtr<IMMDeviceCollection> collection;
+            HRESULT result = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
+                CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                reinterpret_cast<void**>(enumerator.put()));
+            if (SUCCEEDED(result))
+                result = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE,
+                                                          collection.put());
+            if (SUCCEEDED(result)) {
+                const auto addEndpoint = [this](const std::wstring& name,
+                                                 const std::wstring& endpointId) {
+                    const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
+                        reinterpret_cast<LPARAM>(name.c_str()));
+                    if (item == CB_ERR || item == CB_ERRSPACE)
+                        return;
+                    const size_t index = audioEndpointIds.size();
+                    SendMessageW(audioDeviceCombo, CB_SETITEMDATA,
+                        static_cast<WPARAM>(item), static_cast<LPARAM>(index));
+                    audioEndpointIds.push_back(endpointId);
+                    audioDeviceNames.push_back(name);
+                };
+                addEndpoint(L"Default Windows endpoint", L"");
+                UINT count = 0;
+                result = collection->GetCount(&count);
+                for (UINT i = 0; SUCCEEDED(result) && i < count; ++i) {
+                    win::WasapiComPtr<IMMDevice> device;
+                    win::WasapiComPtr<IPropertyStore> properties;
+                    result = collection->Item(i, device.put());
+                    if (FAILED(result))
+                        break;
+                    LPWSTR rawId = nullptr;
+                    result = device->GetId(&rawId);
+                    if (FAILED(result))
+                        break;
+                    const std::wstring endpointId = rawId != nullptr ? rawId : L"";
+                    CoTaskMemFree(rawId);
+                    std::wstring friendlyName = endpointId;
+                    result = device->OpenPropertyStore(STGM_READ, properties.put());
+                    if (SUCCEEDED(result)) {
+                        PROPVARIANT value;
+                        PropVariantInit(&value);
+                        const HRESULT propertyResult = properties->GetValue(
+                            PKEY_Device_FriendlyName, &value);
+                        if (SUCCEEDED(propertyResult) && value.vt == VT_LPWSTR &&
+                            value.pwszVal != nullptr)
+                            friendlyName = value.pwszVal;
+                        PropVariantClear(&value);
+                        if (FAILED(propertyResult))
+                            result = propertyResult;
+                    }
+                    if (SUCCEEDED(result))
+                        addEndpoint(friendlyName, endpointId);
+                }
+            }
+            if (uninitializeCom)
+                CoUninitialize();
+            if (FAILED(result)) {
+                wchar_t errorText[160] {};
+                swprintf_s(errorText, L"WASAPI endpoint enumeration failed (0x%08lX)",
+                           static_cast<unsigned long>(result));
+                setStatus(errorText);
+            }
+        } else {
+            setStatus(L"ASIO is not enabled in this build; a licensed SDK integration is required");
         }
 
         LRESULT selection = CB_ERR;
-        // Friendly names survive WinMM index reordering between launches.
-        for (size_t i = 0; i < audioDeviceNames.size(); ++i) {
-            if (CompareStringOrdinal(audioDeviceNames[i].c_str(), -1,
-                                     audioDeviceName.c_str(), -1, TRUE) == CSTR_EQUAL) {
-                selection = static_cast<LRESULT>(i);
-                break;
+        if (audioBackend == kAudioBackendWinMM) {
+            for (size_t i = 0; i < audioDeviceNames.size(); ++i) {
+                if (CompareStringOrdinal(audioDeviceNames[i].c_str(), -1,
+                                         audioDeviceName.c_str(), -1, TRUE) == CSTR_EQUAL) {
+                    selection = static_cast<LRESULT>(i);
+                    break;
+                }
+            }
+            if (selection == CB_ERR && audioDeviceName == L"Default Windows output")
+                selection = 0;
+            if (selection == CB_ERR)
+                selection = 0;
+            if (!audioRunning.load(std::memory_order_acquire) &&
+                !audioDeviceIds.empty()) {
+                audioDeviceId = audioDeviceIds[static_cast<size_t>(selection)];
+                audioDeviceName = audioDeviceNames[static_cast<size_t>(selection)];
+            }
+        } else if (audioBackend == kAudioBackendWasapiShared ||
+                   audioBackend == kAudioBackendWasapiExclusive) {
+            for (size_t i = 0; i < audioEndpointIds.size(); ++i) {
+                if (audioEndpointIds[i] == audioEndpointId) {
+                    selection = static_cast<LRESULT>(i);
+                    break;
+                }
+            }
+            if (selection == CB_ERR)
+                selection = 0;
+            if (!audioRunning.load(std::memory_order_acquire) &&
+                !audioEndpointIds.empty()) {
+                audioEndpointId = audioEndpointIds[static_cast<size_t>(selection)];
+                audioDeviceName = audioDeviceNames[static_cast<size_t>(selection)];
+                if (selection == 0)
+                    audioDeviceName = L"Default Windows endpoint";
             }
         }
-        if (selection == CB_ERR && audioDeviceName == L"Default Windows output")
-            selection = 0;
-
-        const bool selectedDeviceFound = selection != CB_ERR;
-        if (!selectedDeviceFound)
-            selection = 0;
-        if (!audioRunning.load(std::memory_order_acquire)) {
-            audioDeviceId = audioDeviceIds.empty()
-                ? WAVE_MAPPER : audioDeviceIds[static_cast<size_t>(selection)];
-            audioDeviceName = audioDeviceNames.empty()
-                ? L"Default Windows output" : audioDeviceNames[static_cast<size_t>(selection)];
-            if (!selectedDeviceFound)
-                saveAudioSettings();
-        }
-        SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
+        if (selection != CB_ERR)
+            SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
 
         if (audioBufferCombo != nullptr) {
             SendMessageW(audioBufferCombo, CB_RESETCONTENT, 0, 0);
@@ -980,33 +1124,39 @@ private:
                          static_cast<WPARAM>(bufferSelection), 0);
         }
 
-        if (selectedDeviceFound)
-            setStatus(L"Audio device list refreshed  |  Choose an output and press APPLY");
+        if (audioBackend == kAudioBackendAsio)
+            setStatus(L"ASIO is not enabled in this build; install/use a licensed ASIO SDK integration");
         else
-            setStatus(L"Previous audio output is unavailable  |  Choose another device and press APPLY");
+            setStatus(L"Audio device list refreshed  |  Select a device and press APPLY");
     }
 
     void applyAudioSettings() {
         if (automaticDiagnosticLockout.load(std::memory_order_acquire))
             return;
 
+        const LRESULT backendSelection = SendMessageW(audioBackendCombo, CB_GETCURSEL, 0, 0);
         const LRESULT deviceSelection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
         const LRESULT bufferSelection = SendMessageW(audioBufferCombo, CB_GETCURSEL, 0, 0);
-        if (deviceSelection == CB_ERR || bufferSelection == CB_ERR) {
-            setStatus(L"Choose an audio output device and buffer size first");
+        if (backendSelection == CB_ERR || deviceSelection == CB_ERR || bufferSelection == CB_ERR) {
+            setStatus(L"Choose an audio driver, output device and buffer size first");
+            return;
+        }
+        if (backendSelection < kAudioBackendWinMM || backendSelection > kAudioBackendAsio) {
+            setStatus(L"The selected audio driver is invalid");
+            return;
+        }
+        const auto requestedBackend = static_cast<AudioBackend>(backendSelection);
+        if (requestedBackend == kAudioBackendAsio) {
+            setStatus(L"ASIO is not enabled in this build. The Steinberg SDK requires a separate license agreement.");
             return;
         }
 
-        const LRESULT rawDevice = SendMessageW(
-            audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(deviceSelection), 0);
         const LRESULT rawFrames = SendMessageW(
             audioBufferCombo, CB_GETITEMDATA, static_cast<WPARAM>(bufferSelection), 0);
-        if (rawDevice == CB_ERR || rawFrames == CB_ERR) {
+        if (rawFrames == CB_ERR) {
             setStatus(L"The selected audio setting is invalid");
             return;
         }
-
-        const UINT requestedDevice = static_cast<UINT>(static_cast<UINT_PTR>(rawDevice));
         const int requestedFrames = static_cast<int>(rawFrames);
         if (requestedFrames < kMinimumAudioFrames ||
             requestedFrames > kMaximumAudioFrames ||
@@ -1016,10 +1166,34 @@ private:
             return;
         }
 
-        const size_t nameIndex = static_cast<size_t>(deviceSelection);
-        const std::wstring requestedName = nameIndex < audioDeviceNames.size()
-            ? audioDeviceNames[nameIndex] : L"Default Windows output";
-        if (requestedDevice == audioDeviceId && requestedName == audioDeviceName &&
+        std::wstring requestedName;
+        std::wstring requestedEndpointId;
+        UINT requestedWinMmId = WAVE_MAPPER;
+        if (requestedBackend == kAudioBackendWinMM) {
+            const LRESULT rawDevice = SendMessageW(
+                audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(deviceSelection), 0);
+            if (rawDevice == CB_ERR) {
+                setStatus(L"The selected WinMM audio device is invalid");
+                return;
+            }
+            requestedWinMmId = static_cast<UINT>(static_cast<UINT_PTR>(rawDevice));
+            const size_t index = static_cast<size_t>(deviceSelection);
+            requestedName = index < audioDeviceNames.size()
+                ? audioDeviceNames[index] : L"Default Windows output";
+        } else {
+            const size_t index = static_cast<size_t>(deviceSelection);
+            if (index >= audioEndpointIds.size() || index >= audioDeviceNames.size()) {
+                setStatus(L"The selected WASAPI endpoint is invalid");
+                return;
+            }
+            requestedEndpointId = audioEndpointIds[index];
+            requestedName = audioDeviceNames[index];
+        }
+
+        if (requestedBackend == audioBackend &&
+            requestedWinMmId == audioDeviceId &&
+            requestedEndpointId == audioEndpointId &&
+            requestedName == audioDeviceName &&
             requestedFrames == audioFramesPerBuffer &&
             audioRunning.load(std::memory_order_acquire)) {
             setAudioReadyStatus();
@@ -1029,12 +1203,14 @@ private:
         setStatus(L"Applying audio settings  |  Releasing voices and restarting the output");
         releaseAllNotes();
         stopAudio();
-        if (waveOut != nullptr) {
+        if (waveOut != nullptr || audioWorker.joinable() || wasapiWorker.joinable()) {
             setStatus(L"Audio restart cancelled  |  Windows has not released the previous output stream");
             return;
         }
         commands.clear();
-        audioDeviceId = requestedDevice;
+        audioBackend = requestedBackend;
+        audioDeviceId = requestedWinMmId;
+        audioEndpointId = requestedEndpointId;
         audioDeviceName = requestedName;
         audioFramesPerBuffer = requestedFrames;
         renderer->prepare(kAudioRate);
