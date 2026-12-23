@@ -107,11 +107,11 @@ class PureSynthesisContractTests(unittest.TestCase):
             source,
         )
         self.assertIn(
-            r'csv << "\\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"',
+            r'csv << "\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"',
             source,
         )
         self.assertIn(
-            r'<< renderMaxMs << \'\n\';',
+            r"<< renderMaxMs << '\n';",
             source,
         )
 
