@@ -2593,7 +2593,7 @@ private:
                audioBackend == kAudioBackendWasapiExclusive ? 1.0 : 0.0, "bool");
         metric("audio_initialization_attempted",
                audioInitializationAttempted ? 1.0 : 0.0, "bool");
-        metric("audio_stream_started",
+        metric("audio_session_opened",
                audioSessionStarted ? 1.0 : 0.0, "bool");
         metric("sample_rate_hz", kAudioRate, "Hz");
         metric("frames_per_buffer", audioFramesPerBuffer, "frames");
