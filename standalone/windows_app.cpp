@@ -140,13 +140,9 @@ public:
             for (auto& voice : voices) {
                 if (!voice.active)
                     continue;
-                float voiceLeft[kChunk] {};
-                float voiceRight[kChunk] {};
-                voice.render(voiceLeft, voiceRight, count);
-                for (int i = 0; i < count; ++i) {
-                    left[i] += voiceLeft[i] * 0.20f;
-                    right[i] += voiceRight[i] * 0.20f;
-                }
+                // Mix directly into the chunk accumulators; avoid clearing and
+                // summing a pair of temporary arrays for every active voice.
+                voice.render(left, right, count, 0.20f);
 
                 // A voice may finish its tail during render(); only currently
                 // active voices contribute, matching the former post-render scan.

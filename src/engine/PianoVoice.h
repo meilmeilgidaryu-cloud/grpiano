@@ -241,7 +241,7 @@ public:
         }
     }
 
-    void render(float* left, float* right, int n) {
+    void render(float* left, float* right, int n, float mixGain = 1.f) {
         if (n <= 0 || n > kChunk || left == nullptr || right == nullptr)
             return;
         if (!held && !sustained && !damping && note < 90)
@@ -421,8 +421,8 @@ public:
                 fade = std::max(0.f, fade - fadeStep);
             l *= fade;
             r *= fade;
-            left[k]  += l;
-            right[k] += r;
+            left[k]  += l * mixGain;
+            right[k] += r * mixGain;
             peak = std::max(peak, std::fabs(l) + std::fabs(r));
         }
 

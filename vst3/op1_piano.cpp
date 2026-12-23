@@ -459,31 +459,40 @@ private:
         for (auto& voice : voices) {
             if (!voice.active)
                 continue;
-            float voiceLeft[fmvst::kChunk] {};
-            float voiceRight[fmvst::kChunk] {};
-            voice.render(voiceLeft, voiceRight, samples);
-            for (int32 i = 0; i < samples; ++i) {
-                left[i] += voiceLeft[i] * 0.20f;
-                right[i] += voiceRight[i] * 0.20f;
-            }
+            // Mix directly into the chunk accumulators instead of
+            // clearing and summing two temporary arrays per active voice.
+            voice.render(left, right, samples, 0.20f);
         }
 
-        strings.update([this](int note) {
-            // The global damper lift follows the deepest channel pedal; a held
-            // key lifts its own damper fully, while half-pedalled released notes
-            // preserve their channel's continuous lift amount.
-            float lift = 0.f;
-            for (float pedal : sustain)
-                lift = std::max(lift, pedal);
-            for (const auto& voice : voices) {
-                if (!voice.active || voice.note != note)
-                    continue;
-                if (voice.held)
-                    return 1.f;
-                if (voice.sustained)
-                    lift = std::max(lift, voice.sustainPedalAmount());
+        // Aggregate damper lift once while traversing voices. The old callback
+        // rescanned all 64 voices for each of the 88 strings (5,632 comparisons
+        // per 32-sample chunk) even though each voice contributes to one note.
+        float globalPedalLift = 0.f;
+        for (float pedal : sustain)
+            globalPedalLift = std::max(globalPedalLift, pedal);
+        std::array<float, Sympathetic::kStrings> sympatheticLift {};
+        sympatheticLift.fill(globalPedalLift);
+        std::array<bool, Sympathetic::kStrings> sympatheticHeld {};
+        for (const auto& voice : voices) {
+            if (!voice.active)
+                continue;
+            const int noteIndex = voice.note - Sympathetic::kLowest;
+            if (noteIndex < 0 || noteIndex >= Sympathetic::kStrings)
+                continue;
+            const size_t index = static_cast<size_t>(noteIndex);
+            if (voice.held) {
+                sympatheticHeld[index] = true;
+            } else if (voice.sustained) {
+                sympatheticLift[index] = std::max(
+                    sympatheticLift[index], voice.sustainPedalAmount());
             }
-            return lift;
+        }
+        strings.update([&sympatheticLift, &sympatheticHeld](int note) {
+            const int noteIndex = note - Sympathetic::kLowest;
+            if (noteIndex < 0 || noteIndex >= Sympathetic::kStrings)
+                return 0.f;
+            const size_t index = static_cast<size_t>(noteIndex);
+            return sympatheticHeld[index] ? 1.f : sympatheticLift[index];
         });
         strings.process(tone.resonance * 3.6f, left, right, samples);
 
