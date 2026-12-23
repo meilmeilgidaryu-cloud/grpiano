@@ -695,6 +695,9 @@ private:
         for (size_t i = 0; i < audioBuffers.size(); ++i) {
             auto& buffer = audioBuffers[i];
             buffer.header = {};
+            // Keep the fixed buffer index in the WinMM user field so WOM_DONE
+            // dispatch never needs to linearly scan the three prepared headers.
+            buffer.header.dwUser = static_cast<DWORD_PTR>(i);
             buffer.header.lpData = reinterpret_cast<LPSTR>(buffer.samples.data());
             buffer.header.dwBufferLength = static_cast<DWORD>(sizeof(buffer.samples));
             const MMRESULT prepareResult = waveOutPrepareHeader(
@@ -727,13 +730,15 @@ private:
         if (message != WOM_DONE)
             return;
         auto* self = reinterpret_cast<App*>(instance);
-        if (self == nullptr)
+        auto* header = reinterpret_cast<WAVEHDR*>(parameter1);
+        if (self == nullptr || header == nullptr)
             return;
 
         LARGE_INTEGER begin {};
         LARGE_INTEGER end {};
         QueryPerformanceCounter(&begin);
-        self->onAudioBufferDone(reinterpret_cast<WAVEHDR*>(parameter1),
+        const size_t bufferIndex = static_cast<size_t>(header->dwUser);
+        self->onAudioBufferDone(bufferIndex, header,
                                 static_cast<std::uint64_t>(begin.QuadPart));
         QueryPerformanceCounter(&end);
         if (end.QuadPart >= begin.QuadPart)
@@ -749,32 +754,29 @@ private:
         }
     }
 
-    void onAudioBufferDone(WAVEHDR* header, std::uint64_t callbackBeginTicks) {
-        if (header == nullptr)
+    void onAudioBufferDone(size_t index, WAVEHDR* header,
+                           std::uint64_t callbackBeginTicks) {
+        // dwUser is assigned when the fixed ring of WAVEHDRs is prepared.
+        // Keep a pointer check as a cheap guard against malformed callbacks.
+        if (index >= audioBuffers.size() || header != &audioBuffers[index].header)
             return;
 
-        for (size_t i = 0; i < audioBuffers.size(); ++i) {
-            if (&audioBuffers[i].header != header)
-                continue;
+        // A WOM_DONE callback returns ownership to the application.
+        // Also count returns during waveOutReset/shutdown.
+        if (bufferOnDevice[index].exchange(false, std::memory_order_acq_rel)) {
+            const int remaining = queuedBufferCount.fetch_sub(
+                1, std::memory_order_acq_rel) - 1;
+            updateMinimumQueuedBufferCount(remaining);
+            lastBufferCompletedTicks[index].store(
+                callbackBeginTicks, std::memory_order_release);
+        }
 
-            // A WOM_DONE callback returns ownership to the application.
-            // Also count returns during waveOutReset/shutdown.
-            if (bufferOnDevice[i].exchange(false, std::memory_order_acq_rel)) {
-                const int remaining = queuedBufferCount.fetch_sub(
-                    1, std::memory_order_acq_rel) - 1;
-                updateMinimumQueuedBufferCount(remaining);
-                lastBufferCompletedTicks[i].store(
-                    callbackBeginTicks, std::memory_order_release);
-            }
-
-            if (audioRunning.load(std::memory_order_acquire)) {
-                completedBufferMask.fetch_or(
-                    static_cast<std::uint32_t>(1u << i), std::memory_order_release);
-                HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
-                if (wakeEvent != nullptr)
-                    SetEvent(wakeEvent);
-            }
-            return;
+        if (audioRunning.load(std::memory_order_acquire)) {
+            completedBufferMask.fetch_or(
+                static_cast<std::uint32_t>(1u << index), std::memory_order_release);
+            HANDLE wakeEvent = audioWakeEvent.load(std::memory_order_acquire);
+            if (wakeEvent != nullptr)
+                SetEvent(wakeEvent);
         }
     }
 
