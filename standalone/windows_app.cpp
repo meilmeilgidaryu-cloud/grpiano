@@ -2251,9 +2251,10 @@ private:
 
             std::vector<std::uint64_t> renderTicks;
             renderTicks.reserve(automaticDiagnosticBlockIndex);
-            for (std::size_t block = 0;
-                 block < std::min(automaticDiagnosticBlockIndex,
-                                  automaticDiagnosticRenderTicks.size()); ++block) {
+            const std::size_t timingSampleCount = std::min<std::size_t>(
+                static_cast<std::size_t>(automaticDiagnosticBlockIndex),
+                automaticDiagnosticRenderTicks.size());
+            for (std::size_t block = 0; block < timingSampleCount; ++block) {
                 const AudioTimingSample& sample = automaticDiagnosticRenderTicks[block];
                 const std::uint64_t sampleEnd =
                     static_cast<std::uint64_t>(sample.firstFrame) + sample.frameCount;
