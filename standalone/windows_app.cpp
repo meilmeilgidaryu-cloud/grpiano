@@ -538,7 +538,7 @@ private:
 
             case WM_TIMER:
                 if (audioOutputFailed()) {
-                    setStatus(L"Audio output stopped. Close and reopen the app.");
+                    setAudioFailureStatus();
                 } else if (automaticDiagnosticWaitingForLoopback &&
                            (wasapiLoopback.ready() || wasapiLoopback.finished())) {
                     automaticDiagnosticWaitingForLoopback = false;
@@ -774,6 +774,20 @@ private:
     void setMidiStatus(const wchar_t* text) {
         if (midiStatusLabel != nullptr)
             SetWindowTextW(midiStatusLabel, text);
+    }
+
+    void setAudioFailureStatus() {
+        if (audioBackend == kAudioBackendWinMM) {
+            wchar_t text[192] {};
+            swprintf_s(text, L"WinMM output stopped (MMRESULT %u). Choose another device or driver.",
+                       static_cast<unsigned>(audioError.load(std::memory_order_acquire)));
+            setStatus(text);
+        } else {
+            wchar_t text[224] {};
+            swprintf_s(text, L"WASAPI output stopped (HRESULT 0x%08lX). Try Shared mode or another endpoint.",
+                       static_cast<unsigned long>(wasapiError.load(std::memory_order_acquire)));
+            setStatus(text);
+        }
     }
 
     void setAudioReadyStatus() {
@@ -1508,6 +1522,9 @@ private:
 
         if (SUCCEEDED(result)) {
             audioSessionStarted = true;
+            wasapiActualBufferFrames.store(output.bufferFrames(), std::memory_order_release);
+            wasapiFormatBits.store(output.bitsPerSample(), std::memory_order_release);
+            wasapiFormatFloat.store(output.isFloat(), std::memory_order_release);
             BYTE* initialBuffer = nullptr;
             result = output.getBuffer(output.bufferFrames(), &initialBuffer);
             if (SUCCEEDED(result) &&
@@ -2437,6 +2454,12 @@ private:
             << ",text,blank means Windows default endpoint\n";
         metric("wasapi_error_hresult",
                static_cast<double>(wasapiError.load(std::memory_order_relaxed)), "HRESULT");
+        metric("wasapi_actual_device_buffer_frames",
+               static_cast<double>(wasapiActualBufferFrames.load(std::memory_order_relaxed)), "frames");
+        metric("wasapi_output_bits_per_sample",
+               static_cast<double>(wasapiFormatBits.load(std::memory_order_relaxed)), "bits");
+        metric("wasapi_output_float",
+               wasapiFormatFloat.load(std::memory_order_relaxed) ? 1.0 : 0.0, "bool");
         metric("wasapi_exclusive_mode",
                audioBackend == kAudioBackendWasapiExclusive ? 1.0 : 0.0, "bool");
         metric("sample_rate_hz", kAudioRate, "Hz");
@@ -3059,6 +3082,9 @@ private:
     std::atomic<bool> audioPrimed {false};
     std::atomic<MMRESULT> audioError {MMSYSERR_NOERROR};
     std::atomic<long> wasapiError {E_PENDING};
+    std::atomic<UINT32> wasapiActualBufferFrames {0};
+    std::atomic<UINT16> wasapiFormatBits {0};
+    std::atomic<bool> wasapiFormatFloat {false};
 
     std::atomic<HANDLE> audioWakeEvent {nullptr};
     HANDLE wasapiInitEvent = nullptr;
