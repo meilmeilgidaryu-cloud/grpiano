@@ -40,6 +40,17 @@ struct F8 {
                    float e, float f, float g, float h) {
         return {_mm256_set_ps(h, g, f, e, d, c, b, a)};
     }
+    // Masked AVX2 gather preserves the exact scalar lane values while
+    // replacing an eight-element scalar staging array in the render loop.
+    static F8 gather(const float* base, const int* indices) {
+        const __m256i indexVector = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(indices));
+        const __m256i validVector = _mm256_cmpgt_epi32(
+            indexVector, _mm256_set1_epi32(-1));
+        return {_mm256_mask_i32gather_ps(
+            _mm256_setzero_ps(), base, indexVector,
+            _mm256_castsi256_ps(validVector), 4)};
+    }
 
     void store(float* p)  const { _mm256_storeu_ps(p, v); }
     void storeA(float* p) const { _mm256_store_ps(p, v); }
@@ -134,6 +145,12 @@ struct F8 {
     }
     static F8 set(float x) { return {F4::set(x), F4::set(x)}; }
     static F8 zero()       { return {F4::zero(), F4::zero()}; }
+    static F8 gather(const float* base, const int* indices) {
+        float values[8];
+        for (int lane = 0; lane < 8; ++lane)
+            values[lane] = indices[lane] >= 0 ? base[indices[lane]] : 0.f;
+        return load(values);
+    }
     void store(float* p) const { lo.store(p); hi.store(p + 4); }
     friend F8 operator+(F8 a, F8 b) { return {a.lo + b.lo, a.hi + b.hi}; }
     friend F8 operator-(F8 a, F8 b) { return {a.lo - b.lo, a.hi - b.hi}; }
@@ -244,6 +261,12 @@ struct F8 {
         F8 r; for (int i = 0; i < 8; ++i) r.v[i] = x; return r;
     }
     static F8 zero() { return set(0.f); }
+    static F8 gather(const float* base, const int* indices) {
+        F8 result;
+        for (int lane = 0; lane < 8; ++lane)
+            result.v[lane] = indices[lane] >= 0 ? base[indices[lane]] : 0.f;
+        return result;
+    }
     void store(float* p) const { for (int i = 0; i < 8; ++i) p[i] = v[i]; }
     friend F8 operator+(F8 a, F8 b) {
         for (int i = 0; i < 8; ++i) a.v[i] += b.v[i]; return a;

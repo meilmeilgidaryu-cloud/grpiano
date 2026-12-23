@@ -436,13 +436,7 @@ private:
             pidx[lane] = partialIndex[i + lane];
 
         for (int k = 0; k < n; ++k) {
-            alignas(32) float laneGain[8];
-            for (int lane = 0; lane < 8; ++lane) {
-                const int partial = pidx[lane];
-                laneGain[lane] = partial >= 0
-                    ? partialEnvelope[k][partial] : 0.f;
-            }
-            const F8 env = F8::load(laneGain);
+            const F8 env = F8::gather(partialEnvelope[k], pidx);
             const F8 gain = env * bg;
 
             // Resonator step with FMA: nx = x*c - y*s; y = x*s + y*c.
