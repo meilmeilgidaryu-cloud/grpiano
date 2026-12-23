@@ -40,6 +40,10 @@ constexpr int kAudioRate = 48000;
 constexpr int kAudioFrames = 512;
 constexpr int kAudioBufferCount = 3;
 constexpr int kVoiceCount = 64;
+constexpr int kAutomaticDiagnosticButtonId = 2206;
+constexpr std::uint32_t kAutomaticDiagnosticBlocks = 1125; // 12 seconds at 48 kHz / 512 frames
+constexpr std::size_t kAutomaticDiagnosticFrames =
+    static_cast<std::size_t>(kAutomaticDiagnosticBlocks) * kAudioFrames;
 
 enum ParameterId {
     kBrightness = 1,
@@ -447,6 +451,13 @@ private:
             case WM_TIMER:
                 if (audioError.load() != MMSYSERR_NOERROR) {
                     setStatus(L"Audio output stopped. Close and reopen the app.");
+                } else if (automaticDiagnosticFinished.exchange(false, std::memory_order_acq_rel)) {
+                    const bool saved = writeAutomaticDiagnosticFiles();
+                    if (diagnosticButton != nullptr)
+                        EnableWindow(diagnosticButton, TRUE);
+                    setStatus(saved
+                        ? L"Automatic diagnosis saved beside the executable (pre-output PCM)"
+                        : L"Automatic diagnosis file save failed");
                 } else if (audioPrimed.exchange(false)) {
                     setStatus(L"Audio ready  |  Windows waveOut 48 kHz stereo");
                 }
@@ -532,6 +543,11 @@ private:
         SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
             BS_AUTOCHECKBOX | WS_TABSTOP, 955, 466, 130, 28, 2202);
+        diagnosticButton = makeChild(0, L"BUTTON", L"Run Automatic Diagnosis",
+            BS_PUSHBUTTON | WS_TABSTOP, 24, 74, 235, 34,
+            kAutomaticDiagnosticButtonId);
+        makeChild(0, L"STATIC", L"12-second low / mid / high, chord and release-tail capture",
+            SS_LEFT, 24, 112, 560, 24, 2207);
 
         SetFocus(hwnd);
     }
@@ -589,6 +605,8 @@ private:
         } else if (id == 2202 && notification == BN_CLICKED) {
             const bool down = SendMessageW(softCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
             commands.push({kControlChange, 0, 67, down ? 127 : 0, 0.0f});
+        } else if (id == kAutomaticDiagnosticButtonId && notification == BN_CLICKED) {
+            startAutomaticDiagnostic();
         }
     }
 
@@ -860,10 +878,211 @@ private:
         return true;
     }
 
+    void applyAutomaticDiagnosticEvents() {
+        // Events are placed on 512-frame boundaries and consumed by the same
+        // renderer command queue used by MIDI/UI input.
+        switch (automaticDiagnosticBlockIndex) {
+            case 0:
+                commands.push({kControlChange, 0, 64, 0, 0.0f});
+                commands.push({kControlChange, 0, 123, 0, 0.0f});
+                commands.push({kNoteOn, 0, 33, 96, 0.0f});
+                commands.push({kNoteOn, 0, 36, 92, 0.0f});
+                commands.push({kNoteOn, 0, 40, 88, 0.0f});
+                break;
+            case 45:
+                commands.push({kNoteOff, 0, 33, 0, 0.0f});
+                commands.push({kNoteOff, 0, 36, 0, 0.0f});
+                commands.push({kNoteOff, 0, 40, 0, 0.0f});
+                break;
+            case 60:
+                commands.push({kControlChange, 0, 64, 127, 0.0f});
+                commands.push({kNoteOn, 0, 57, 92, 0.0f});
+                commands.push({kNoteOn, 0, 60, 96, 0.0f});
+                commands.push({kNoteOn, 0, 64, 90, 0.0f});
+                commands.push({kNoteOn, 0, 67, 88, 0.0f});
+                break;
+            case 105:
+                commands.push({kNoteOff, 0, 57, 0, 0.0f});
+                commands.push({kNoteOff, 0, 60, 0, 0.0f});
+                commands.push({kNoteOff, 0, 64, 0, 0.0f});
+                commands.push({kNoteOff, 0, 67, 0, 0.0f});
+                break;
+            case 135:
+                commands.push({kControlChange, 0, 64, 0, 0.0f});
+                break;
+            case 165:
+                commands.push({kNoteOn, 0, 81, 88, 0.0f});
+                commands.push({kNoteOn, 0, 84, 92, 0.0f});
+                commands.push({kNoteOn, 0, 88, 90, 0.0f});
+                commands.push({kNoteOn, 0, 91, 86, 0.0f});
+                break;
+            case 210:
+                commands.push({kNoteOff, 0, 81, 0, 0.0f});
+                commands.push({kNoteOff, 0, 84, 0, 0.0f});
+                commands.push({kNoteOff, 0, 88, 0, 0.0f});
+                commands.push({kNoteOff, 0, 91, 0, 0.0f});
+                break;
+            case 240:
+                commands.push({kControlChange, 0, 64, 127, 0.0f});
+                commands.push({kNoteOn, 0, 36, 92, 0.0f});
+                commands.push({kNoteOn, 0, 48, 88, 0.0f});
+                commands.push({kNoteOn, 0, 60, 96, 0.0f});
+                commands.push({kNoteOn, 0, 72, 92, 0.0f});
+                commands.push({kNoteOn, 0, 84, 86, 0.0f});
+                break;
+            case 300:
+                commands.push({kNoteOff, 0, 36, 0, 0.0f});
+                commands.push({kNoteOff, 0, 48, 0, 0.0f});
+                commands.push({kNoteOff, 0, 60, 0, 0.0f});
+                commands.push({kNoteOff, 0, 72, 0, 0.0f});
+                commands.push({kNoteOff, 0, 84, 0, 0.0f});
+                break;
+            case 336:
+                commands.push({kControlChange, 0, 64, 0, 0.0f});
+                break;
+            case 390:
+                commands.push({kNoteOn, 0, 69, 104, 0.0f});
+                break;
+            case 435:
+                commands.push({kNoteOff, 0, 69, 0, 0.0f});
+                break;
+            default:
+                break;
+        }
+    }
+
+    void startAutomaticDiagnostic() {
+        if (!audioRunning.load(std::memory_order_acquire)) {
+            setStatus(L"Automatic diagnosis requires active Windows audio output");
+            return;
+        }
+        if (automaticDiagnosticActive.load(std::memory_order_acquire)) {
+            setStatus(L"Automatic diagnosis is already running");
+            return;
+        }
+
+        try {
+            // Allocate the complete 12-second capture on the UI thread. The
+            // render worker only copies into this fixed buffer; it never allocates
+            // or performs file I/O.
+            automaticDiagnosticPcm.assign(kAutomaticDiagnosticFrames * 2, 0);
+        } catch (...) {
+            setStatus(L"Could not allocate automatic diagnosis capture buffer");
+            return;
+        }
+
+        automaticDiagnosticBlockIndex = 0;
+        automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
+        automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
+        if (diagnosticButton != nullptr)
+            EnableWindow(diagnosticButton, FALSE);
+        automaticDiagnosticActive.store(true, std::memory_order_release);
+        setStatus(L"Automatic diagnosis running: low, mid, high, chords and release tails");
+    }
+
+    std::filesystem::path executableDirectory() const {
+        wchar_t modulePath[32768] {};
+        const DWORD length = GetModuleFileNameW(
+            nullptr, modulePath, static_cast<DWORD>(std::size(modulePath)));
+        if (length > 0 && length < std::size(modulePath))
+            return std::filesystem::path(modulePath).parent_path();
+        std::error_code error;
+        const auto current = std::filesystem::current_path(error);
+        return error ? std::filesystem::path(L".") : current;
+    }
+
+    bool writeAutomaticDiagnosticFiles() {
+        const std::uint32_t frames = automaticDiagnosticCapturedFrames.load(
+            std::memory_order_acquire);
+        if (frames != kAutomaticDiagnosticFrames ||
+            automaticDiagnosticPcm.size() < static_cast<std::size_t>(frames) * 2)
+            return false;
+
+        const std::uint32_t dataBytes = frames * 4u; // stereo PCM16
+        const auto directory = executableDirectory();
+        const auto wavPath = directory / L"AudioRenderCapture_PreOutput.wav";
+        std::ofstream wav(wavPath, std::ios::binary | std::ios::out | std::ios::trunc);
+        if (!wav)
+            return false;
+
+        const auto writeU16 = [&wav](std::uint16_t value) {
+            const char bytes[2] = {
+                static_cast<char>(value & 0xffu),
+                static_cast<char>((value >> 8) & 0xffu)
+            };
+            wav.write(bytes, sizeof(bytes));
+        };
+        const auto writeU32 = [&wav](std::uint32_t value) {
+            const char bytes[4] = {
+                static_cast<char>(value & 0xffu),
+                static_cast<char>((value >> 8) & 0xffu),
+                static_cast<char>((value >> 16) & 0xffu),
+                static_cast<char>((value >> 24) & 0xffu)
+            };
+            wav.write(bytes, sizeof(bytes));
+        };
+
+        wav.write("RIFF", 4);
+        writeU32(36u + dataBytes);
+        wav.write("WAVEfmt ", 8);
+        writeU32(16u);
+        writeU16(1u);
+        writeU16(2u);
+        writeU32(kAudioRate);
+        writeU32(kAudioRate * 4u);
+        writeU16(4u);
+        writeU16(16u);
+        wav.write("data", 4);
+        writeU32(dataBytes);
+        wav.write(reinterpret_cast<const char*>(automaticDiagnosticPcm.data()),
+                  static_cast<std::streamsize>(dataBytes));
+        wav.flush();
+        if (!wav.good())
+            return false;
+        wav.close();
+
+        const auto csvPath = directory / L"AudioAutoTest.csv";
+        std::ofstream csv(csvPath, std::ios::out | std::ios::trunc);
+        if (!csv)
+            return false;
+        csv << "metric,value,unit,notes\n";
+        csv << "sample_rate_hz," << kAudioRate << ",Hz,\n";
+        csv << "frames_per_waveout_buffer," << kAudioFrames << ",frames,\n";
+        csv << "captured_frames," << frames << ",frames,\n";
+        csv << "captured_duration_seconds," << std::fixed << std::setprecision(6)
+            << double(frames) / kAudioRate << ",seconds,\n";
+        csv << "channels,2,count,stereo\n";
+        csv << "format,PCM16,encoding,\n";
+        csv << "capture_point,pre_waveOutWrite,stage,"
+               "after renderer PCM conversion and before Windows audio output submission\n";
+        csv << "wav_file,AudioRenderCapture_PreOutput.wav,file,\n\n";
+        csv << "sequence_block,time_seconds,action,notes\n";
+        csv << "0,0.000000,note_on,low register chord: MIDI 33 36 40\n";
+        csv << "45,0.480000,note_off,low register chord release\n";
+        csv << "60,0.640000,sustain_on_and_note_on,mid register chord: MIDI 57 60 64 67\n";
+        csv << "105,1.120000,note_off,mid chord held by sustain\n";
+        csv << "135,1.440000,sustain_off,mid chord release tail\n";
+        csv << "165,1.760000,note_on,high register chord: MIDI 81 84 88 91\n";
+        csv << "210,2.240000,note_off,high register chord release\n";
+        csv << "240,2.560000,sustain_on_and_note_on,wide register chord: MIDI 36 48 60 72 84\n";
+        csv << "300,3.200000,note_off,wide chord held by sustain\n";
+        csv << "336,3.584000,sustain_off,wide chord release tail\n";
+        csv << "390,4.160000,note_on,single mid-high note: MIDI 69\n";
+        csv << "435,4.640000,note_off,final note release; remaining capture is reverb and decay tail\n";
+        csv << "1125,12.000000,capture_end,full capture length\n";
+        csv.flush();
+        return csv.good();
+    }
+
     bool renderAudioBuffer(size_t index) {
         if (index >= audioBuffers.size() ||
             !audioRunning.load(std::memory_order_acquire))
             return false;
+
+        const bool captureDiagnostic =
+            automaticDiagnosticActive.load(std::memory_order_acquire);
+        if (captureDiagnostic)
+            applyAutomaticDiagnosticEvents();
 
         LARGE_INTEGER begin {};
         LARGE_INTEGER end {};
@@ -873,6 +1092,30 @@ private:
         if (end.QuadPart >= begin.QuadPart)
             recordWorkerRenderDuration(
                 static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart));
+
+        if (captureDiagnostic) {
+            const std::size_t frameOffset =
+                static_cast<std::size_t>(automaticDiagnosticBlockIndex) * kAudioFrames;
+            const std::size_t sampleOffset = frameOffset * 2;
+            const std::size_t sampleCount = static_cast<std::size_t>(kAudioFrames) * 2;
+            if (sampleOffset + sampleCount <= automaticDiagnosticPcm.size()) {
+                std::copy_n(audioBuffers[index].samples.data(), sampleCount,
+                            automaticDiagnosticPcm.data() + sampleOffset);
+                automaticDiagnosticCapturedFrames.store(
+                    static_cast<std::uint32_t>(frameOffset + kAudioFrames),
+                    std::memory_order_release);
+            } else {
+                automaticDiagnosticActive.store(false, std::memory_order_release);
+                automaticDiagnosticFinished.store(true, std::memory_order_release);
+                return false;
+            }
+
+            ++automaticDiagnosticBlockIndex;
+            if (automaticDiagnosticBlockIndex >= kAutomaticDiagnosticBlocks) {
+                automaticDiagnosticActive.store(false, std::memory_order_release);
+                automaticDiagnosticFinished.store(true, std::memory_order_release);
+            }
+        }
         return audioRunning.load(std::memory_order_acquire);
     }
 
@@ -1620,6 +1863,7 @@ private:
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
+    HWND diagnosticButton = nullptr;
     HWND sustainTrack = nullptr;
     HWND sustainValueLabel = nullptr;
     HWND softCheck = nullptr;
@@ -1642,6 +1886,11 @@ private:
     std::atomic<int> minimumQueuedBufferCount {kAudioBufferCount};
     std::mutex waveOutMutex;
     std::thread audioWorker;
+    std::vector<short> automaticDiagnosticPcm;
+    std::atomic<bool> automaticDiagnosticActive {false};
+    std::atomic<bool> automaticDiagnosticFinished {false};
+    std::atomic<std::uint32_t> automaticDiagnosticCapturedFrames {0};
+    std::uint32_t automaticDiagnosticBlockIndex = 0; // audio-worker owned while capture is active
 
     LARGE_INTEGER performanceFrequency {};
     std::array<std::atomic<std::uint64_t>, kAudioDiagnosticSampleCapacity> callbackDurationTicks {};
