@@ -880,7 +880,7 @@ private:
         if (id == kAudioBackendComboId && notification == CBN_SELCHANGE) {
             const LRESULT selected = SendMessageW(audioBackendCombo, CB_GETCURSEL, 0, 0);
             if (selected >= kAudioBackendWinMM && selected <= kAudioBackendAsio) {
-                audioBackend = static_cast<AudioBackend>(selected);
+                selectedAudioBackend = static_cast<AudioBackend>(selected);
                 refreshAudioDevices();
             }
             setStatus(audioBackend == kAudioBackendAsio
@@ -926,6 +926,7 @@ private:
                                   settingsPath.c_str()));
         audioBackend = savedBackend >= kAudioBackendWinMM && savedBackend <= kAudioBackendAsio
             ? static_cast<AudioBackend>(savedBackend) : kAudioBackendWinMM;
+        selectedAudioBackend = audioBackend;
         SendMessageW(audioBackendCombo, CB_SETCURSEL, audioBackend, 0);
         wchar_t savedEndpoint[512] {};
         GetPrivateProfileStringW(L"Audio", L"EndpointId", L"", savedEndpoint,
@@ -981,7 +982,7 @@ private:
             audioDeviceNames.emplace_back(name);
         };
 
-        if (audioBackend == kAudioBackendWinMM) {
+        if (selectedAudioBackend == kAudioBackendWinMM) {
             addDevice(L"Default Windows output", WAVE_MAPPER);
             const UINT count = waveOutGetNumDevs();
             for (UINT i = 0; i < count; ++i) {
@@ -991,8 +992,8 @@ private:
                     continue;
                 addDevice(caps.szPname, i);
             }
-        } else if (audioBackend == kAudioBackendWasapiShared ||
-                   audioBackend == kAudioBackendWasapiExclusive) {
+        } else if (selectedAudioBackend == kAudioBackendWasapiShared ||
+                   selectedAudioBackend == kAudioBackendWasapiExclusive) {
             const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             const bool uninitializeCom = SUCCEEDED(com);
             if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
@@ -1067,7 +1068,7 @@ private:
         }
 
         LRESULT selection = CB_ERR;
-        if (audioBackend == kAudioBackendWinMM) {
+        if (selectedAudioBackend == kAudioBackendWinMM) {
             for (size_t i = 0; i < audioDeviceNames.size(); ++i) {
                 if (CompareStringOrdinal(audioDeviceNames[i].c_str(), -1,
                                          audioDeviceName.c_str(), -1, TRUE) == CSTR_EQUAL) {
@@ -1084,8 +1085,8 @@ private:
                 audioDeviceId = audioDeviceIds[static_cast<size_t>(selection)];
                 audioDeviceName = audioDeviceNames[static_cast<size_t>(selection)];
             }
-        } else if (audioBackend == kAudioBackendWasapiShared ||
-                   audioBackend == kAudioBackendWasapiExclusive) {
+        } else if (selectedAudioBackend == kAudioBackendWasapiShared ||
+                   selectedAudioBackend == kAudioBackendWasapiExclusive) {
             for (size_t i = 0; i < audioEndpointIds.size(); ++i) {
                 if (audioEndpointIds[i] == audioEndpointId) {
                     selection = static_cast<LRESULT>(i);
@@ -1128,7 +1129,7 @@ private:
                          static_cast<WPARAM>(bufferSelection), 0);
         }
 
-        if (audioBackend == kAudioBackendAsio)
+        if (selectedAudioBackend == kAudioBackendAsio)
             setStatus(L"ASIO is not enabled in this build; install/use a licensed ASIO SDK integration");
         else
             setStatus(L"Audio device list refreshed  |  Select a device and press APPLY");
@@ -1213,6 +1214,8 @@ private:
         }
         commands.clear();
         audioBackend = requestedBackend;
+        selectedAudioBackend = requestedBackend;
+        SendMessageW(audioBackendCombo, CB_SETCURSEL, requestedBackend, 0);
         audioDeviceId = requestedWinMmId;
         audioEndpointId = requestedEndpointId;
         audioDeviceName = requestedName;
@@ -3013,6 +3016,7 @@ private:
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
     AudioBackend audioBackend = kAudioBackendWinMM;
+    AudioBackend selectedAudioBackend = kAudioBackendWinMM;
     UINT audioDeviceId = WAVE_MAPPER;
     std::wstring audioDeviceName = L"Default Windows output";
     std::wstring audioEndpointId;
