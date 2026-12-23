@@ -230,6 +230,12 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("KSDATAFORMAT_SUBTYPE_IEEE_FLOAT", backend)
         self.assertIn("KSDATAFORMAT_SUBTYPE_PCM", backend)
         self.assertIn("AUDCLNT_E_UNSUPPORTED_FORMAT", backend)
+        self.assertIn("audioBackend == kAudioBackendWasapiExclusive", source)
+        self.assertIn("void setAudioFailureStatus()", source)
+        self.assertIn("wasapiActualBufferFrames.store(output.bufferFrames()", source)
+        self.assertIn('metric("wasapi_actual_device_buffer_frames"', source)
+        self.assertIn('metric("wasapi_output_bits_per_sample"', source)
+        self.assertIn("WAVE_FORMAT_PCM", backend)
 
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
