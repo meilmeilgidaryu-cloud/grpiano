@@ -223,17 +223,32 @@ public:
     ~PianoRenderer() { voiceWorkers.shutdown(); }
 
     void prepare(double sampleRate, bool enableParallelWorkers = true) {
+        std::fprintf(stderr, "[renderer-prepare] begin rate=%.0f workers=%d\\n",
+                     sampleRate, enableParallelWorkers ? 1 : 0);
+        std::fflush(stderr);
         if (enableParallelWorkers)
             voiceWorkers.prepare();
         else
             voiceWorkers.shutdown();
+        std::fprintf(stderr, "[renderer-prepare] pool complete workers=%u\\n",
+                     voiceWorkers.workerCount());
+        std::fflush(stderr);
         rate = sampleRate;
-        for (auto& voice : voices)
-            voice.prepare(rate);
+        for (size_t index = 0; index < voices.size(); ++index) {
+            if ((index % 16u) == 0u) {
+                std::fprintf(stderr, "[renderer-prepare] voices=%zu\\n", index);
+                std::fflush(stderr);
+            }
+            voices[index].prepare(rate);
+        }
+        std::fprintf(stderr, "[renderer-prepare] voices complete\\n");
+        std::fflush(stderr);
         strings.prepare(rate, 1.7);
         reverb.prepare(rate, 2.4, 4200.0);
         sustain.fill(0.f);
         softPedal.fill(0.0f);
+        std::fprintf(stderr, "[renderer-prepare] done\\n");
+        std::fflush(stderr);
     }
 
     void setParallelVoiceRenderingEnabled(bool enabled) noexcept {
@@ -3558,10 +3573,10 @@ public:
         for (const int voiceCount : {16, 64, 128}) {
             std::fprintf(stderr, "[self-test] parallel parity voices=%d begin\n", voiceCount);
             std::fflush(stderr);
-            CommandQueue serialQueue;
-            CommandQueue parallelQueue;
-            auto serialRenderer = std::make_unique<PianoRenderer>(serialQueue);
-            auto parallelRenderer = std::make_unique<PianoRenderer>(parallelQueue);
+            auto serialQueue = std::make_unique<CommandQueue>();
+            auto parallelQueue = std::make_unique<CommandQueue>();
+            auto serialRenderer = std::make_unique<PianoRenderer>(*serialQueue);
+            auto parallelRenderer = std::make_unique<PianoRenderer>(*parallelQueue);
             std::fprintf(stderr, "[self-test] before serial prepare\n");
             std::fflush(stderr);
             serialRenderer->prepare(48000.0, false);
@@ -3586,8 +3601,8 @@ public:
                 const int velocity = 88 + (voice % 32);
                 notes[static_cast<size_t>(voice)] = note;
                 channels[static_cast<size_t>(voice)] = channel;
-                serialQueue.push({kNoteOn, channel, note, velocity, 0.0f});
-                parallelQueue.push({kNoteOn, channel, note, velocity, 0.0f});
+                serialQueue->push({kNoteOn, channel, note, velocity, 0.0f});
+                parallelQueue->push({kNoteOn, channel, note, velocity, 0.0f});
             }
 
             std::array<short, kAudioFrames * 2> serialPcm {};
@@ -3604,8 +3619,8 @@ public:
             for (int voice = 0; voice < voiceCount; ++voice) {
                 const int note = notes[static_cast<size_t>(voice)];
                 const int channel = channels[static_cast<size_t>(voice)];
-                serialQueue.push({kNoteOff, channel, note, 0, 0.0f});
-                parallelQueue.push({kNoteOff, channel, note, 0, 0.0f});
+                serialQueue->push({kNoteOff, channel, note, 0, 0.0f});
+                parallelQueue->push({kNoteOff, channel, note, 0, 0.0f});
             }
             for (int block = 0; block < 3; ++block) {
                 std::fprintf(stderr, "[self-test] release voices=%d block=%d\n", voiceCount, block);
