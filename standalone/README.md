@@ -25,14 +25,14 @@ This build requires CPU AVX2 and FMA3 support and Windows OSXSAVE/XCR0 support f
 
 1. Set the Windows default output device before launching the standalone.
 2. Close other applications that may play sound. WASAPI endpoint loopback records the shared Windows audio-engine mix, not only this piano.
-3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then records the decay tail.
+3. Click **Run Automatic Diagnosis** and leave the app open until the completion status appears. It plays low, middle and high register chords, sustain-held releases, a wide chord and a final note, then a 64-note chromatic stress chord spanning MIDI 21–84 across 16 MIDI channels, followed by its sustain release and long decay tail.
 4. Close the app after the test. This writes `AudioDiagnostics.csv` with live WinMM callback, render-worker, queue/refill and MMCSS measurements.
 
 The following files are written beside `Fmvst Piano.exe`:
 
 - `AudioRenderCapture_PreOutput.wav` — exact stereo PCM16 samples after piano rendering and conversion, immediately before submission to WinMM `waveOutWrite`.
 - `AudioEndpointLoopback.wav` — the default Windows multimedia render endpoint's shared-mode WASAPI audio-engine mix, captured separately in the endpoint's native mix format. It is **not** an analog recording from the physical DAC or speaker output.
-- `AudioAutoTest.csv` — sample rate, frame counts, endpoint format, capture status and the diagnostic note/chord timeline.
+- `AudioAutoTest.csv` — sample rate, frame counts, endpoint format, capture status, note/chord timeline and per-segment PCM peak/RMS/nonzero percentage plus render p95/max milliseconds. The 64-voice held section and its release tail are reported separately.
 - `AudioDiagnostics.csv` — created when the app closes; includes callback and worker timing, refill latency, queue drops/contention, MMCSS and Windows audio error metrics.
 
 If WASAPI loopback is unavailable, the app still saves the pre-output WAV and CSV and reports the loopback HRESULT. The loopback file begins shortly before the automated sequence to include its full playback and some decay tail. A hardware line-out comparison requires a separate physical capture input.

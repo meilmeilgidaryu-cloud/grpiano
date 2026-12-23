@@ -564,8 +564,8 @@ private:
         diagnosticButton = makeChild(0, L"BUTTON", L"Run Automatic Diagnosis",
             BS_PUSHBUTTON | WS_TABSTOP, 24, 198, 255, 36,
             kAutomaticDiagnosticButtonId);
-        makeChild(0, L"STATIC", L"12-second low / mid / high, chord and release-tail capture",
-            SS_LEFT, 24, 242, 560, 24, 2207);
+        makeChild(0, L"STATIC", L"12-second low / mid / high, chords, 64-voice stress and release tails",
+            SS_LEFT, 24, 242, 600, 24, 2207);
         makeChild(0, L"STATIC", L"Close other audio apps for a clean endpoint loopback recording.",
             SS_LEFT, 24, 269, 560, 24, 2208);
 
@@ -972,6 +972,28 @@ private:
             case 435:
                 commands.push({kNoteOff, 0, 69, 0, 0.0f});
                 break;
+            case 540:
+                // True 64-note stress chord spanning the full measured keyboard.
+                // Four notes are distributed over each of the 16 MIDI channels;
+                // the renderer therefore has to keep all 64 voices active.
+                commands.push({kControlChange, 0, 64, 127, 0.0f});
+                for (int note = 21; note <= 84; ++note) {
+                    const int voiceIndex = note - 21;
+                    const int channel = voiceIndex & 15;
+                    const int velocity = 72 + (voiceIndex % 25);
+                    commands.push({kNoteOn, channel, note, velocity, 0.0f});
+                }
+                break;
+            case 630:
+                for (int note = 21; note <= 84; ++note) {
+                    const int voiceIndex = note - 21;
+                    const int channel = voiceIndex & 15;
+                    commands.push({kNoteOff, channel, note, 0, 0.0f});
+                }
+                break;
+            case 660:
+                commands.push({kControlChange, 0, 64, 0, 0.0f});
+                break;
             default:
                 break;
         }
@@ -1015,6 +1037,7 @@ private:
         automaticDiagnosticLockout.store(true, std::memory_order_release);
         setDiagnosticControlsEnabled(false);
         automaticDiagnosticBlockIndex = 0;
+        automaticDiagnosticRenderTicks.fill(0);
         automaticDiagnosticCapturedFrames.store(0, std::memory_order_relaxed);
         automaticDiagnosticFinished.store(false, std::memory_order_relaxed);
         automaticDiagnosticLoopbackSaved = false;
@@ -1198,7 +1221,88 @@ private:
         csv << "336,3.584000,sustain_off,wide chord release tail\n";
         csv << "390,4.160000,note_on,single mid-high note: MIDI 69\n";
         csv << "435,4.640000,note_off,final note release; remaining capture is reverb and decay tail\n";
-        csv << "1125,12.000000,capture_end,full capture length\n";
+        csv << "540,5.760000,sustain_on_and_note_on,64-voice chromatic stress chord: MIDI 21-84 across 16 channels\\n";
+        csv << "630,6.720000,note_off,64-voice stress chord released while sustain is held\\n";
+        csv << "660,7.040000,sustain_off,64-voice stress chord release tail\\n";
+        csv << "1125,12.000000,capture_end,full capture length\\n";
+
+        csv << "\\nsegment,first_block,last_block,peak_pcm16,rms_pcm16,"
+               "nonzero_sample_percent,render_p95_ms,render_max_ms\\n";
+        struct DiagnosticSegment {
+            const char* name;
+            std::uint32_t firstBlock;
+            std::uint32_t lastBlock;
+        };
+        const std::array<DiagnosticSegment, 10> segments {{
+            {"low_chord_held", 0, 45},
+            {"low_chord_release", 45, 60},
+            {"mid_chord_sustain", 60, 105},
+            {"mid_chord_release", 105, 135},
+            {"high_chord", 165, 210},
+            {"wide_chord_sustain", 240, 300},
+            {"wide_chord_release", 300, 336},
+            {"single_note_tail", 390, 480},
+            {"64_voice_sustain_held", 540, 630},
+            {"64_voice_release_tail", 630, kAutomaticDiagnosticBlocks}
+        }};
+        const double qpcFrequency = performanceFrequency.QuadPart > 0
+            ? static_cast<double>(performanceFrequency.QuadPart) : 0.0;
+        for (const auto& segment : segments) {
+            const std::size_t firstSample =
+                static_cast<std::size_t>(segment.firstBlock) * kAudioFrames * 2;
+            const std::size_t sampleCount =
+                static_cast<std::size_t>(segment.lastBlock - segment.firstBlock)
+                * kAudioFrames * 2;
+            const std::size_t endSample = firstSample + sampleCount;
+            if (sampleCount == 0 || endSample > automaticDiagnosticPcm.size())
+                continue;
+
+            int peak = 0;
+            std::uint64_t nonzeroSamples = 0;
+            long double sumSquares = 0.0L;
+            for (std::size_t i = firstSample; i < endSample; ++i) {
+                const int sample = static_cast<int>(automaticDiagnosticPcm[i]);
+                const int magnitude = sample < 0 ? -sample : sample;
+                peak = std::max(peak, magnitude);
+                if (sample != 0)
+                    ++nonzeroSamples;
+                sumSquares += static_cast<long double>(sample)
+                            * static_cast<long double>(sample);
+            }
+            const double rms = std::sqrt(
+                static_cast<double>(sumSquares / static_cast<long double>(sampleCount)));
+            const double nonzeroPercent =
+                100.0 * static_cast<double>(nonzeroSamples) / static_cast<double>(sampleCount);
+
+            std::vector<std::uint64_t> renderTicks;
+            renderTicks.reserve(segment.lastBlock - segment.firstBlock);
+            for (std::uint32_t block = segment.firstBlock;
+                 block < segment.lastBlock; ++block) {
+                const std::uint64_t ticks = automaticDiagnosticRenderTicks[block];
+                if (ticks != 0)
+                    renderTicks.push_back(ticks);
+            }
+            double renderP95Ms = 0.0;
+            double renderMaxMs = 0.0;
+            if (!renderTicks.empty() && qpcFrequency > 0.0) {
+                std::sort(renderTicks.begin(), renderTicks.end());
+                const std::size_t p95Index = std::min(
+                    renderTicks.size() - 1,
+                    static_cast<std::size_t>(
+                        std::ceil(0.95 * static_cast<double>(renderTicks.size()))) - 1);
+                renderP95Ms = 1000.0 * static_cast<double>(renderTicks[p95Index])
+                            / qpcFrequency;
+                renderMaxMs = 1000.0 * static_cast<double>(renderTicks.back())
+                            / qpcFrequency;
+            }
+
+            csv << segment.name << ',' << segment.firstBlock << ','
+                << segment.lastBlock << ',' << peak << ','
+                << std::fixed << std::setprecision(3) << rms << ','
+                << std::setprecision(3) << nonzeroPercent << ','
+                << std::setprecision(4) << renderP95Ms << ','
+                << renderMaxMs << '\\n';
+        }
         csv.flush();
         return csv.good();
     }
@@ -1218,9 +1322,14 @@ private:
         QueryPerformanceCounter(&begin);
         renderer->renderPcm16(audioBuffers[index].samples.data(), kAudioFrames);
         QueryPerformanceCounter(&end);
-        if (end.QuadPart >= begin.QuadPart)
-            recordWorkerRenderDuration(
-                static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart));
+        if (end.QuadPart >= begin.QuadPart) {
+            const auto renderTicks =
+                static_cast<std::uint64_t>(end.QuadPart - begin.QuadPart);
+            recordWorkerRenderDuration(renderTicks);
+            if (captureDiagnostic &&
+                automaticDiagnosticBlockIndex < kAutomaticDiagnosticBlocks)
+                automaticDiagnosticRenderTicks[automaticDiagnosticBlockIndex] = renderTicks;
+        }
 
         if (captureDiagnostic) {
             const std::size_t frameOffset =
@@ -2043,6 +2152,7 @@ private:
     bool automaticDiagnosticLoopbackSaved = false;
     std::atomic<bool> automaticDiagnosticFinished {false};
     std::atomic<std::uint32_t> automaticDiagnosticCapturedFrames {0};
+    std::array<std::uint64_t, kAutomaticDiagnosticBlocks> automaticDiagnosticRenderTicks {};
     std::uint32_t automaticDiagnosticBlockIndex = 0; // audio-worker owned while capture is active
 
     LARGE_INTEGER performanceFrequency {};
