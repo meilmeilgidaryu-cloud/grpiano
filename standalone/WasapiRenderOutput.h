@@ -100,8 +100,11 @@ public:
                     requestedDuration, requestedDuration, format(), nullptr);
             }
         } else {
+            // Event-driven shared-mode clients must request the engine-managed
+            // minimum buffer with both duration arguments set to zero. The
+            // actual endpoint packet size is read back with GetBufferSize().
             hr = audioClient_->Initialize(AUDCLNT_SHAREMODE_SHARED, flags,
-                requestedDuration, 0, format(), nullptr);
+                0, 0, format(), nullptr);
         }
         if (FAILED(hr))
             return lastError_ = hr;
