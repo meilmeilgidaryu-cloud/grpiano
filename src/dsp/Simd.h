@@ -206,6 +206,12 @@ struct F8 {
     }
     static F8 set(float x) { return {F4::set(x), F4::set(x)}; }
     static F8 zero()       { return {F4::zero(), F4::zero()}; }
+    static F8 gather(const float* base, const int* indices) {
+        float values[8];
+        for (int lane = 0; lane < 8; ++lane)
+            values[lane] = indices[lane] >= 0 ? base[indices[lane]] : 0.f;
+        return load(values);
+    }
     void store(float* p) const { lo.store(p); hi.store(p + 4); }
     friend F8 operator+(F8 a, F8 b) { return {a.lo + b.lo, a.hi + b.hi}; }
     friend F8 operator-(F8 a, F8 b) { return {a.lo - b.lo, a.hi - b.hi}; }
