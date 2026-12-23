@@ -2557,36 +2557,52 @@ public:
     static bool runSelfTest() {
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
         for (const int sampleRate : sampleRates) {
-            CommandQueue queue;
-            auto testRenderer = std::make_unique<PianoRenderer>(queue);
-            testRenderer->prepare(sampleRate);
-            queue.push({kNoteOn, 0, 60, 100, 0.0f});
-
-            std::array<short, 256 * 2> pcm {};
-            long peak = 0;
-            long earlyPeak = 0;
-            long bodyPeak = 0;
-            long tailPeak = 0;
+            std::vector<short> referencePcm;
             const int totalFrames = static_cast<int>(sampleRate * 0.75);
-            int rendered = 0;
-            while (rendered < totalFrames) {
-                const int frames = std::min<int>(256, totalFrames - rendered);
-                testRenderer->renderPcm16(pcm.data(), frames);
-                for (int i = 0; i < frames * 2; ++i) {
-                    const long value = std::labs(static_cast<long>(pcm[static_cast<size_t>(i)]));
-                    peak = std::max(peak, value);
-                    const double seconds = double(rendered + i / 2) / sampleRate;
-                    if (seconds < 0.08)
-                        earlyPeak = std::max(earlyPeak, value);
-                    if (seconds >= 0.26 && seconds < 0.40)
-                        bodyPeak = std::max(bodyPeak, value);
-                    if (seconds >= 0.50 && seconds < 0.75)
-                        tailPeak = std::max(tailPeak, value);
+
+            // Every selectable output size is exercised through the exact same
+            // renderer entry point. For a fixed sample rate, changing only the
+            // host buffer boundaries must not alter one PCM sample.
+            for (const int blockFrames : kAudioBufferOptions) {
+                CommandQueue queue;
+                auto testRenderer = std::make_unique<PianoRenderer>(queue);
+                testRenderer->prepare(sampleRate);
+                queue.push({kNoteOn, 0, 60, 100, 0.0f});
+
+                std::array<short, kMaximumAudioFrames * 2> blockPcm {};
+                std::vector<short> renderedPcm(static_cast<size_t>(totalFrames) * 2);
+                long peak = 0;
+                long earlyPeak = 0;
+                long bodyPeak = 0;
+                long tailPeak = 0;
+                int rendered = 0;
+                while (rendered < totalFrames) {
+                    const int frames = std::min(blockFrames, totalFrames - rendered);
+                    testRenderer->renderPcm16(blockPcm.data(), frames);
+                    std::copy_n(blockPcm.data(), static_cast<size_t>(frames) * 2,
+                                renderedPcm.data() + static_cast<size_t>(rendered) * 2);
+                    for (int i = 0; i < frames * 2; ++i) {
+                        const long value = std::labs(static_cast<long>(blockPcm[static_cast<size_t>(i)]));
+                        peak = std::max(peak, value);
+                        const double seconds = double(rendered + i / 2) / sampleRate;
+                        if (seconds < 0.08)
+                            earlyPeak = std::max(earlyPeak, value);
+                        if (seconds >= 0.26 && seconds < 0.40)
+                            bodyPeak = std::max(bodyPeak, value);
+                        if (seconds >= 0.50 && seconds < 0.75)
+                            tailPeak = std::max(tailPeak, value);
+                    }
+                    rendered += frames;
                 }
-                rendered += frames;
+                if (peak <= 10 || earlyPeak <= 1 || bodyPeak <= 1 || tailPeak <= 1)
+                    return false;
+
+                if (referencePcm.empty()) {
+                    referencePcm = std::move(renderedPcm);
+                } else if (renderedPcm != referencePcm) {
+                    return false;
+                }
             }
-            if (peak <= 10 || earlyPeak <= 1 || bodyPeak <= 1 || tailPeak <= 1)
-                return false;
         }
         return true;
     }

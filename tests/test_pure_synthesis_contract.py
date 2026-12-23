@@ -199,6 +199,18 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn('"p99_render_time_change_pct_by_voice_count"', source)
         self.assertIn('"p99_render_time_change_pct_overall"', source)
 
+
+    def test_standalone_selftest_covers_all_selectable_audio_buffers(self):
+        source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
+        begin = source.index("static bool runSelfTest()")
+        end = source.index("\nprivate:", begin)
+        body = source[begin:end]
+        self.assertIn("const std::array<int, 3> sampleRates = {44100, 48000, 96000}", body)
+        self.assertIn("for (const int blockFrames : kAudioBufferOptions)", body)
+        self.assertIn("kMaximumAudioFrames * 2", body)
+        self.assertIn("renderedPcm != referencePcm", body)
+        self.assertIn("testRenderer->renderPcm16(blockPcm.data(), frames)", body)
+
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
             encoding="utf-8"
