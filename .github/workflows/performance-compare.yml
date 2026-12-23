@@ -131,7 +131,7 @@ jobs:
           cmake --build optimized-build --config Release --target fmvst_standalone --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Optimized Standalone build failed.' }
 
-      - name: Run three alternating baseline and optimized measurements
+      - name: Run three alternating held and release-tail measurements
         shell: pwsh
         run: |
           $baselineExe = (Resolve-Path 'baseline-build/Release/fmvst_standalone.exe').Path
