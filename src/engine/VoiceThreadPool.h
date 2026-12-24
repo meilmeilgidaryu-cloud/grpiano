@@ -161,16 +161,74 @@ public:
     }
 
 private:
+#if defined(_WIN32)
+    class MmcssThreadRegistration {
+    public:
+        using SetCharacteristicsFn = HANDLE (WINAPI*)(LPCWSTR, LPDWORD);
+        using SetPriorityFn = BOOL (WINAPI*)(HANDLE, int);
+        using RevertFn = BOOL (WINAPI*)(HANDLE);
+        static constexpr int AVRT_PRIORITY_HIGH = 1;
+
+        MmcssThreadRegistration() noexcept {
+            module_ = LoadLibraryW(L"avrt.dll");
+            if (module_ == nullptr) {
+                (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                return;
+            }
+
+            const auto setCharacteristics = reinterpret_cast<SetCharacteristicsFn>(
+                GetProcAddress(module_, "AvSetMmThreadCharacteristicsW"));
+            setPriority_ = reinterpret_cast<SetPriorityFn>(
+                GetProcAddress(module_, "AvSetMmThreadPriority"));
+            revert_ = reinterpret_cast<RevertFn>(
+                GetProcAddress(module_, "AvRevertMmThreadCharacteristics"));
+
+            DWORD taskIndex = 0;
+            if (setCharacteristics != nullptr) {
+                // Pro Audio is intended for low-latency audio processing.
+                // Fall back to the general Audio profile on restricted hosts.
+                taskHandle_ = setCharacteristics(L"Pro Audio", &taskIndex);
+                if (taskHandle_ == nullptr)
+                    taskHandle_ = setCharacteristics(L"Audio", &taskIndex);
+            }
+
+            if (taskHandle_ != nullptr && setPriority_ != nullptr) {
+                if (setPriority_(taskHandle_, AVRT_PRIORITY_HIGH))
+                    return;
+            }
+
+            // MMCSS is optional. Retain the bounded fallback used on hosts
+            // where the service or task profile is unavailable.
+            (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+
+        ~MmcssThreadRegistration() {
+            if (taskHandle_ != nullptr && revert_ != nullptr)
+                (void)revert_(taskHandle_);
+            if (module_ != nullptr)
+                (void)FreeLibrary(module_);
+        }
+
+        MmcssThreadRegistration(const MmcssThreadRegistration&) = delete;
+        MmcssThreadRegistration& operator=(const MmcssThreadRegistration&) = delete;
+
+    private:
+        HMODULE module_ = nullptr;
+        HANDLE taskHandle_ = nullptr;
+        SetPriorityFn setPriority_ = nullptr;
+        RevertFn revert_ = nullptr;
+    };
+#endif
+
     void workerLoop(unsigned workerIndex) noexcept {
 #if defined(_WIN32)
-        // Render workers are part of the active audio path. Run slightly above
-        // normal application work, but below MMCSS/real-time host audio threads.
-        (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        // Register once at worker startup, outside the real-time dispatch path.
+        const MmcssThreadRegistration mmcssRegistration;
         const HANDLE event = workerEvents_[workerIndex - 1];
         for (;;) {
             const DWORD waitResult = WaitForSingleObject(event, INFINITE);
             if (stopping_.load(std::memory_order_acquire))
-                return;
+                break;
             if (waitResult != WAIT_OBJECT_0)
                 continue;
 

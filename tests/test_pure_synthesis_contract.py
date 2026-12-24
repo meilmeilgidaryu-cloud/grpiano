@@ -213,6 +213,15 @@ class PureSynthesisContractTests(unittest.TestCase):
         pool = (ROOT / "src/engine/VoiceThreadPool.h").read_text(encoding="utf-8")
         self.assertIn("SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL)", pool)
 
+    def test_voice_workers_register_with_mmcss_and_keep_a_fallback(self):
+        source = (ROOT / "src/engine/VoiceThreadPool.h").read_text(encoding="utf-8")
+        self.assertIn("AvSetMmThreadCharacteristicsW", source)
+        self.assertIn('L"Pro Audio"', source)
+        self.assertIn('L"Audio"', source)
+        self.assertIn("AVRT_PRIORITY_HIGH", source)
+        self.assertIn("THREAD_PRIORITY_ABOVE_NORMAL", source)
+        self.assertIn("AvRevertMmThreadCharacteristics", source)
+
     def test_standalone_selftest_covers_all_selectable_audio_buffers(self):
         source = (ROOT / "standalone/windows_app.cpp").read_text(encoding="utf-8")
         begin = source.index("static __declspec(noinline) bool runBufferBoundarySelfTest()")
