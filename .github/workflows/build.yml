@@ -169,7 +169,7 @@ jobs:
           @(
             'Fmvst Piano source commit: https://github.com/meilmeilgidaryu-cloud/grpiano/tree/' + $env:GITHUB_SHA
             'FxSound source revision: https://github.com/fxsound2/fxsound-app/tree/7d854a228120aaa425f40215816bd79309d27cf9'
-            'The exact FxSound DSP source subtree used for this binary is included in ThirdParty/FxSound.'
+            'The FxSound DSP and utility sources used for this binary are included in ThirdParty/FxSound.'
           ) | Set-Content -Encoding utf8 (Join-Path $packageRoot 'SOURCE-CODE.txt')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
 
