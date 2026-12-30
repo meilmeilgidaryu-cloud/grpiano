@@ -12,6 +12,9 @@
 #include "src/dsp/CpuFeatures.h"
 #include "WasapiLoopbackCapture.h"
 #include "WasapiRenderOutput.h"
+#if defined(FMVST_HAS_FXSOUND_DSP) && FMVST_HAS_FXSOUND_DSP
+#include "DfxDsp.h"
+#endif
 #include <functiondiscoverykeys_devpkey.h>
 #include <propsys.h>
 #include <propidl.h>
@@ -74,6 +77,8 @@ std::string csvEscapeField(const std::string& value) {
 
 constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
 constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
+constexpr wchar_t kFxWindowClass[] = L"FmvstPianoFxSoundWindow";
+constexpr wchar_t kFxWindowTitle[] = L"FxSound Audio Enhancer";
 
 
 constexpr int kAudioRate = 48000;
@@ -99,6 +104,14 @@ constexpr UINT kAudioRefreshButtonId = 2113;
 constexpr UINT kMidiStatusLabelId = 2115;
 constexpr UINT kAudioBackendComboId = 2116;
 constexpr UINT kAudioDeviceLabelId = 2117;
+constexpr UINT kFxWindowButtonId = 2210;
+constexpr UINT kFxPowerCheckId = 2211;
+constexpr UINT kFxResetButtonId = 2212;
+constexpr UINT kFxEffectSliderBaseId = 2220;
+constexpr std::array<const wchar_t*, 5> kFxEffectNames = {
+    L"Fidelity", L"Ambience", L"Surround", L"Dynamic Boost", L"Bass Boost"
+};
+constexpr std::array<int, 5> kFxEffectDefaults = {32, 20, 18, 22, 20};
 
 enum AudioBackend : int {
     kAudioBackendWinMM = 0,
@@ -514,11 +527,18 @@ public:
             {2004, kRoom, L"Room", nullptr, nullptr, nullptr, 45},
             {2005, kOutput, L"Output", nullptr, nullptr, nullptr, 80}
         }};
+        for (size_t i = 0; i < fxEffectValues.size(); ++i)
+            fxEffectValues[i].store(kFxEffectDefaults[i], std::memory_order_relaxed);
     }
 
     ~App() {
         stopMidi();
         stopAudio();
+        if (fxWindow != nullptr && IsWindow(fxWindow))
+            DestroyWindow(fxWindow);
+#if defined(FMVST_HAS_FXSOUND_DSP) && FMVST_HAS_FXSOUND_DSP
+        fxDsp.reset();
+#endif
         if (uiFont != nullptr)
             DeleteObject(uiFont);
         if (uiBackgroundBrush != nullptr)
@@ -564,6 +584,17 @@ public:
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
             return 1;
 
+        WNDCLASSEXW fxWc {};
+        fxWc.cbSize = sizeof(fxWc);
+        fxWc.lpfnWndProc = fxWindowProc;
+        fxWc.hInstance = instance;
+        fxWc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        fxWc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        fxWc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        fxWc.lpszClassName = kFxWindowClass;
+        if (!RegisterClassExW(&fxWc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+            return 1;
+
         // Compact, fixed-size instrument surface. The client layout is
         // designed around an 800 x 600 outer window rather than scaling down
         // the previous wide desktop layout.
@@ -600,6 +631,20 @@ public:
         return DefWindowProcW(window, message, wParam, lParam);
     }
 
+    static LRESULT CALLBACK fxWindowProc(HWND window, UINT message,
+                                         WPARAM wParam, LPARAM lParam) {
+        App* self = reinterpret_cast<App*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            self = static_cast<App*>(create->lpCreateParams);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->fxWindow = window;
+        }
+        if (self != nullptr)
+            return self->handleFxWindowMessage(message, wParam, lParam);
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
 private:
     LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         switch (message) {
@@ -608,6 +653,7 @@ private:
                 loadAudioSettings();
                 refreshAudioDevices();
                 renderer->prepare(kAudioRate);
+                initializeFxSoundStage();
                 startAudio();
                 refreshMidiDevices();
                 SetTimer(hwnd, 1, 250, nullptr);
@@ -858,6 +904,8 @@ private:
         diagnosticButton = makeChild(0, L"BUTTON", L"RUN AUTOMATIC DIAGNOSIS",
             BS_OWNERDRAW | WS_TABSTOP, 40, 236, 300, 42,
             kAutomaticDiagnosticButtonId);
+        fxWindowButton = makeChild(0, L"BUTTON", L"FXSOUND DSP",
+            BS_OWNERDRAW | WS_TABSTOP, 396, 72, 132, 36, kFxWindowButtonId);
 
         layoutControls();
         SetFocus(hwnd);
@@ -942,6 +990,7 @@ private:
 
         place(diagnosticButton, margin + 18, contentTop + 138, 300, 42,
               diagnosticsPage);
+        place(fxWindowButton, 396, 72, 132, 36, true);
 
         // Every child control is positioned from the actual client rectangle;
         // the fixed 800 x 600 surface remains safe if Windows DPI metrics vary.
@@ -1027,6 +1076,7 @@ private:
             : pressed ? RGB(33, 117, 115)
             : id == kAutomaticDiagnosticButtonId ? RGB(36, 142, 132)
             : id == kAudioApplyButtonId ? RGB(55, 126, 190)
+            : id == kFxWindowButtonId ? RGB(37, 115, 127)
             : RGB(43, 59, 78);
         HBRUSH brush = CreateSolidBrush(fill);
         HPEN pen = CreatePen(PS_SOLID, 1, fill);
@@ -1070,6 +1120,209 @@ private:
         const int depth = static_cast<int>(SendMessageW(sustainTrack, TBM_GETPOS, 0, 0));
         swprintf_s(value, L"%d%%", depth);
         SetWindowTextW(sustainValueLabel, value);
+    }
+
+    void openFxWindow() {
+        if (fxWindow == nullptr || !IsWindow(fxWindow)) {
+            fxWindow = CreateWindowExW(
+                0, kFxWindowClass, kFxWindowTitle,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                CW_USEDEFAULT, CW_USEDEFAULT, 560, 500,
+                hwnd, nullptr,
+                reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
+                this);
+        }
+        if (fxWindow != nullptr) {
+            ShowWindow(fxWindow, SW_SHOWNORMAL);
+            SetForegroundWindow(fxWindow);
+            InvalidateRect(fxWindow, nullptr, TRUE);
+        }
+    }
+
+    HWND makeFxChild(const wchar_t* className, const wchar_t* caption,
+                     DWORD style, int x, int y, int width, int height, int id) {
+        HWND child = CreateWindowExW(0, className, caption,
+            WS_CHILD | WS_VISIBLE | style, x, y, width, height,
+            fxWindow, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+            reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(fxWindow, GWLP_HINSTANCE)),
+            nullptr);
+        if (child != nullptr) {
+            HFONT font = uiFont != nullptr
+                ? uiFont : reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        }
+        return child;
+    }
+
+    void createFxWindowControls() {
+        fxPowerCheck = makeFxChild(L"BUTTON", L"FxSound enhancement enabled",
+            BS_AUTOCHECKBOX | WS_TABSTOP, 30, 54, 250, 26, kFxPowerCheckId);
+        SendMessageW(fxPowerCheck, BM_SETCHECK,
+            fxEnabled.load(std::memory_order_acquire) ? BST_CHECKED : BST_UNCHECKED, 0);
+
+        fxResetButton = makeFxChild(L"BUTTON", L"RESET",
+            BS_OWNERDRAW | WS_TABSTOP, 410, 50, 110, 32, kFxResetButtonId);
+        fxWindowStatusLabel = makeFxChild(L"STATIC", L"",
+            SS_LEFT, 30, 84, 490, 24, 2230);
+
+        for (size_t i = 0; i < kFxEffectNames.size(); ++i) {
+            const int y = 116 + static_cast<int>(i) * 62;
+            fxEffectTitleLabels[i] = makeFxChild(L"STATIC", kFxEffectNames[i],
+                SS_LEFT, 32, y, 360, 18, 2231 + static_cast<int>(i) * 3);
+            fxEffectValueLabels[i] = makeFxChild(L"STATIC", L"",
+                SS_RIGHT, 460, y, 58, 18, 2232 + static_cast<int>(i) * 3);
+            fxEffectTracks[i] = makeFxChild(L"TRACKBAR_CLASS", L"",
+                TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
+                30, y + 20, 490, 28,
+                kFxEffectSliderBaseId + static_cast<int>(i));
+            SendMessageW(fxEffectTracks[i], TBM_SETRANGE, TRUE, MAKELONG(0, 100));
+            SendMessageW(fxEffectTracks[i], TBM_SETPOS, TRUE,
+                fxEffectValues[i].load(std::memory_order_relaxed));
+            SendMessageW(fxEffectTracks[i], TBM_SETLINESIZE, 0, 1);
+            SendMessageW(fxEffectTracks[i], TBM_SETPAGESIZE, 0, 10);
+            updateFxValueLabel(i);
+        }
+        updateFxWindowStatus();
+    }
+
+    void updateFxWindowStatus() {
+        if (fxWindowStatusLabel == nullptr)
+            return;
+#if defined(FMVST_HAS_FXSOUND_DSP) && FMVST_HAS_FXSOUND_DSP
+        const wchar_t* status = fxSoundReady.load(std::memory_order_acquire)
+            ? (fxRuntimeFailed.load(std::memory_order_acquire)
+                ? L"FxSound DSP error; output has returned to dry bypass."
+                : L"FxSound DfxDsp is processing stereo output before WinMM/WASAPI.")
+            : L"FxSound DSP could not initialize; piano output remains available dry.";
+#else
+        const wchar_t* status =
+            L"FxSound DSP integration is disabled in this build configuration.";
+#endif
+        SetWindowTextW(fxWindowStatusLabel, status);
+    }
+
+    void updateFxValueLabel(size_t index) {
+        if (index >= fxEffectValues.size() || fxEffectValueLabels[index] == nullptr)
+            return;
+        wchar_t value[24] {};
+        const int amount = fxEffectValues[index].load(std::memory_order_relaxed);
+        swprintf_s(value, L"%d%%", amount);
+        SetWindowTextW(fxEffectValueLabels[index], value);
+    }
+
+    void handleFxSlider(HWND track) {
+        for (size_t i = 0; i < fxEffectTracks.size(); ++i) {
+            if (fxEffectTracks[i] != track)
+                continue;
+            const int value = std::clamp(
+                static_cast<int>(SendMessageW(track, TBM_GETPOS, 0, 0)), 0, 100);
+            fxEffectValues[i].store(value, std::memory_order_release);
+            updateFxValueLabel(i);
+            break;
+        }
+    }
+
+    void resetFxControls() {
+        for (size_t i = 0; i < fxEffectValues.size(); ++i) {
+            fxEffectValues[i].store(kFxEffectDefaults[i], std::memory_order_release);
+            if (fxEffectTracks[i] != nullptr)
+                SendMessageW(fxEffectTracks[i], TBM_SETPOS, TRUE, kFxEffectDefaults[i]);
+            updateFxValueLabel(i);
+        }
+        fxEnabled.store(true, std::memory_order_release);
+        if (fxPowerCheck != nullptr)
+            SendMessageW(fxPowerCheck, BM_SETCHECK, BST_CHECKED, 0);
+    }
+
+    LRESULT handleFxWindowMessage(UINT message, WPARAM wParam, LPARAM lParam) {
+        switch (message) {
+            case WM_CREATE:
+                createFxWindowControls();
+                return 0;
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_CTLCOLORSTATIC: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(215, 222, 232));
+                return reinterpret_cast<LRESULT>(uiBackgroundBrush);
+            }
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkColor(dc, RGB(36, 43, 53));
+                SetTextColor(dc, RGB(239, 243, 248));
+                return reinterpret_cast<LRESULT>(uiControlBrush);
+            }
+            case WM_CTLCOLORBTN: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(230, 236, 244));
+                return reinterpret_cast<LRESULT>(uiBackgroundBrush);
+            }
+            case WM_DRAWITEM: {
+                auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+                if (item != nullptr && item->CtlType == ODT_BUTTON) {
+                    drawOwnerButton(*item);
+                    return TRUE;
+                }
+                return DefWindowProcW(fxWindow, message, wParam, lParam);
+            }
+            case WM_HSCROLL:
+                handleFxSlider(reinterpret_cast<HWND>(lParam));
+                return 0;
+            case WM_COMMAND:
+                if (LOWORD(wParam) == kFxPowerCheckId && HIWORD(wParam) == BN_CLICKED) {
+                    fxEnabled.store(
+                        SendMessageW(fxPowerCheck, BM_GETCHECK, 0, 0) == BST_CHECKED,
+                        std::memory_order_release);
+                } else if (LOWORD(wParam) == kFxResetButtonId &&
+                           HIWORD(wParam) == BN_CLICKED) {
+                    resetFxControls();
+                }
+                return 0;
+            case WM_PAINT: {
+                PAINTSTRUCT paintState {};
+                HDC dc = BeginPaint(fxWindow, &paintState);
+                RECT client {};
+                GetClientRect(fxWindow, &client);
+                if (uiBackgroundBrush != nullptr)
+                    FillRect(dc, &client, uiBackgroundBrush);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(240, 246, 252));
+                HGDIOBJ oldFont = uiTitleFont != nullptr
+                    ? SelectObject(dc, uiTitleFont) : nullptr;
+                RECT titleRect {30, 12, client.right - 30, 48};
+                DrawTextW(dc, L"F X S O U N D   /   AUDIO ENHANCER", -1,
+                    &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                if (oldFont != nullptr)
+                    SelectObject(dc, oldFont);
+                HGDIOBJ oldSmallFont = uiSmallFont != nullptr
+                    ? SelectObject(dc, uiSmallFont) : nullptr;
+                SetTextColor(dc, RGB(133, 151, 174));
+                RECT hintRect {30, 452, client.right - 30, 474};
+                DrawTextW(dc, L"Live output processing  |  Separate window  |  Dry bypass available",
+                    -1, &hintRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                if (oldSmallFont != nullptr)
+                    SelectObject(dc, oldSmallFont);
+                EndPaint(fxWindow, &paintState);
+                return 0;
+            }
+            case WM_CLOSE:
+                ShowWindow(fxWindow, SW_HIDE);
+                return 0;
+            case WM_DESTROY:
+                fxWindow = nullptr;
+                fxPowerCheck = nullptr;
+                fxResetButton = nullptr;
+                fxWindowStatusLabel = nullptr;
+                fxEffectTracks.fill(nullptr);
+                fxEffectTitleLabels.fill(nullptr);
+                fxEffectValueLabels.fill(nullptr);
+                return 0;
+            default:
+                return DefWindowProcW(fxWindow, message, wParam, lParam);
+        }
     }
 
     void setSustainDepth(int depth) {
@@ -1125,6 +1378,8 @@ private:
             applyAudioSettings();
         } else if (id == kAudioRefreshButtonId && notification == BN_CLICKED) {
             refreshAudioDevices();
+        } else if (id == kFxWindowButtonId && notification == BN_CLICKED) {
+            openFxWindow();
         } else if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
         } else if (id == 2202 && notification == BN_CLICKED) {
@@ -1560,6 +1815,86 @@ private:
         } else if (command == 0xB0) {
             self->commands.push({kControlChange, channel, data1, data2, 0.0f});
         }
+    }
+
+    void initializeFxSoundStage() {
+#if defined(FMVST_HAS_FXSOUND_DSP) && FMVST_HAS_FXSOUND_DSP
+        try {
+            fxDsp = std::make_unique<DfxDsp>();
+            if (fxDsp->setSignalFormat(16, 2, kAudioRate, 16) != 0) {
+                fxDsp.reset();
+                fxSoundReady.store(false, std::memory_order_release);
+                return;
+            }
+
+            fxDsp->eqOn(true);
+            for (size_t i = 0; i < kFxEffectDefaults.size(); ++i) {
+                fxDsp->setEffectValue(static_cast<DfxDsp::Effect>(i),
+                    static_cast<float>(kFxEffectDefaults[i]) / 10.0f);
+                fxAppliedValues[i] = kFxEffectDefaults[i];
+            }
+            fxDsp->powerOn(true);
+
+            // DFX lazily initializes some processing state on its first call.
+            // Prime it here so the first real-time buffer avoids setup work.
+            std::array<short, 512> silenceInput {};
+            std::array<short, 512> silenceOutput {};
+            if (fxDsp->processAudio(silenceInput.data(), silenceOutput.data(), 256, 0) != 0) {
+                fxDsp.reset();
+                fxSoundReady.store(false, std::memory_order_release);
+                return;
+            }
+
+            fxAppliedPower = true;
+            fxSoundReady.store(true, std::memory_order_release);
+        } catch (...) {
+            fxDsp.reset();
+            fxSoundReady.store(false, std::memory_order_release);
+        }
+#else
+        fxSoundReady.store(false, std::memory_order_release);
+#endif
+    }
+
+    void processFxSound(short* samples, int frameCount) noexcept {
+#if defined(FMVST_HAS_FXSOUND_DSP) && FMVST_HAS_FXSOUND_DSP
+        if (!fxSoundReady.load(std::memory_order_acquire) || !fxDsp ||
+            samples == nullptr || frameCount <= 0 ||
+            frameCount > kMaximumAudioFrames ||
+            fxRuntimeFailed.load(std::memory_order_acquire))
+            return;
+
+        const bool enabled = fxEnabled.load(std::memory_order_acquire);
+        if (enabled != fxAppliedPower) {
+            fxDsp->powerOn(enabled);
+            fxAppliedPower = enabled;
+        }
+        if (!enabled)
+            return; // True dry bypass: no DFX gain stage or virtual driver is involved.
+
+        for (size_t i = 0; i < fxEffectValues.size(); ++i) {
+            const int value = std::clamp(
+                fxEffectValues[i].load(std::memory_order_relaxed), 0, 100);
+            if (value != fxAppliedValues[i]) {
+                fxDsp->setEffectValue(static_cast<DfxDsp::Effect>(i),
+                    static_cast<float>(value) / 10.0f);
+                fxAppliedValues[i] = value;
+            }
+        }
+
+        const int result = fxDsp->processAudio(
+            samples, fxOutputScratch.data(), frameCount, 0);
+        if (result == 0) {
+            std::copy_n(fxOutputScratch.data(),
+                static_cast<size_t>(frameCount) * 2, samples);
+        } else {
+            fxRuntimeFailed.store(true, std::memory_order_release);
+            fxProcessErrorCount.fetch_add(1, std::memory_order_relaxed);
+        }
+#else
+        (void)samples;
+        (void)frameCount;
+#endif
     }
 
     bool audioOutputFailed() const {
@@ -2493,6 +2828,7 @@ private:
         LARGE_INTEGER end {};
         QueryPerformanceCounter(&begin);
         renderer->renderPcm16(destination, frameCount);
+        processFxSound(destination, frameCount);
         QueryPerformanceCounter(&end);
 
         std::uint64_t renderTicks = 0;
@@ -3648,6 +3984,25 @@ private:
     HWND audioBufferCombo = nullptr;
     HWND audioApplyButton = nullptr;
     HWND audioRefreshButton = nullptr;
+    HWND fxWindowButton = nullptr;
+    HWND fxWindow = nullptr;
+    HWND fxPowerCheck = nullptr;
+    HWND fxResetButton = nullptr;
+    HWND fxWindowStatusLabel = nullptr;
+    std::array<HWND, 5> fxEffectTracks {};
+    std::array<HWND, 5> fxEffectTitleLabels {};
+    std::array<HWND, 5> fxEffectValueLabels {};
+    std::array<std::atomic<int>, 5> fxEffectValues {};
+    std::atomic<bool> fxEnabled {true};
+    std::atomic<bool> fxSoundReady {false};
+    std::atomic<bool> fxRuntimeFailed {false};
+    std::atomic<std::uint64_t> fxProcessErrorCount {0};
+    std::array<int, 5> fxAppliedValues {{-1, -1, -1, -1, -1}};
+    bool fxAppliedPower = false;
+    std::array<short, kMaximumAudioFrames * 2> fxOutputScratch {};
+#if defined(FMVST_HAS_FXSOUND_DSP) && FMVST_HAS_FXSOUND_DSP
+    std::unique_ptr<DfxDsp> fxDsp;
+#endif
     HWND statusLabel = nullptr;
     HWND midiStatusLabel = nullptr;
     HWND diagnosticButton = nullptr;
