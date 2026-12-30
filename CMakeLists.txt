@@ -80,7 +80,52 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
       message(FATAL_ERROR "Could not read the FxSound DfxDsp source list")
     endif()
 
+    # FxSound's DfxDsp static library imports common registry, string,
+    # file and numeric helpers from its separate audiopassthru static project.
+    # Build that source project as a library, but do not instantiate its audio
+    # routing classes or use its virtual-device pass-through path.
+    set(_fxsound_audio_project "${fxsound_upstream_SOURCE_DIR}/audiopassthru/audiopassthru.vcxproj")
+    if(NOT EXISTS "${_fxsound_audio_project}")
+      message(FATAL_ERROR "Pinned FxSound checkout is missing audiopassthru/audiopassthru.vcxproj")
+    endif()
+    file(READ "${_fxsound_audio_project}" _fxsound_audio_vcxproj)
+    string(REGEX MATCHALL "<ClCompile Include=\\"[^\\"]+\\"" _fxsound_audio_entries "${_fxsound_audio_vcxproj}")
+    set(FXSOUND_AUDIOPASSTHRU_SOURCES)
+    foreach(_fxsound_audio_entry IN LISTS _fxsound_audio_entries)
+      string(REGEX REPLACE "^<ClCompile Include=\\"([^\\"]+)\\"$" "\\1" _fxsound_audio_relative "${_fxsound_audio_entry}")
+      string(REPLACE "\\" "/" _fxsound_audio_relative "${_fxsound_audio_relative}")
+      set(_fxsound_audio_source "${fxsound_upstream_SOURCE_DIR}/audiopassthru/${_fxsound_audio_relative}")
+      if(NOT EXISTS "${_fxsound_audio_source}")
+        message(FATAL_ERROR "FxSound audiopassthru source listed in its project is missing: ${_fxsound_audio_relative}")
+      endif()
+      list(APPEND FXSOUND_AUDIOPASSTHRU_SOURCES "${_fxsound_audio_source}")
+    endforeach()
+    if(NOT FXSOUND_AUDIOPASSTHRU_SOURCES)
+      message(FATAL_ERROR "Could not read the FxSound audiopassthru source list")
+    endif()
+
+    add_library(fxsound_audiopassthru STATIC ${FXSOUND_AUDIOPASSTHRU_SOURCES})
+    target_include_directories(fxsound_audiopassthru PRIVATE
+      "${fxsound_upstream_SOURCE_DIR}/audiopassthru/include"
+      "${fxsound_upstream_SOURCE_DIR}/dsp/include"
+    )
+    target_compile_definitions(fxsound_audiopassthru PRIVATE
+      _LIB NDEBUG UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+    )
+    target_compile_options(fxsound_audiopassthru PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/W0>
+    )
+    target_link_libraries(fxsound_audiopassthru PUBLIC
+      winmm ole32 advapi32 uuid shlwapi
+    )
+    set_target_properties(fxsound_audiopassthru PROPERTIES
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+
     add_library(fxsound_dsp STATIC ${FXSOUND_DSP_SOURCES})
+    target_link_libraries(fxsound_dsp PUBLIC fxsound_audiopassthru)
     target_include_directories(fxsound_dsp PRIVATE
       "${fxsound_upstream_SOURCE_DIR}/dsp"
       "${fxsound_upstream_SOURCE_DIR}/dsp/include"
