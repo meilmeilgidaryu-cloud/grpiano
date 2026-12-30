@@ -1135,6 +1135,7 @@ private:
         if (fxWindow != nullptr) {
             ShowWindow(fxWindow, SW_SHOWNORMAL);
             SetForegroundWindow(fxWindow);
+            updateFxWindowStatus();
             InvalidateRect(fxWindow, nullptr, TRUE);
         }
     }
