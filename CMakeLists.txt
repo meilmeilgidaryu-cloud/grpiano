@@ -41,7 +41,70 @@ target_include_directories(piano_demo PRIVATE
 )
 
 option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
+option(FMVST_ENABLE_FXSOUND_DSP "Integrate the FxSound DfxDsp engine in the standalone output stage" ON)
 if(WIN32 AND FMVST_BUILD_STANDALONE)
+  if(FMVST_ENABLE_FXSOUND_DSP)
+    include(FetchContent)
+    # Pin the upstream source so builds are reproducible and auditable.
+    FetchContent_Declare(fxsound_upstream
+      GIT_REPOSITORY https://github.com/fxsound2/fxsound-app.git
+      GIT_TAG 7d854a228120aaa425f40215816bd79309d27cf9
+      GIT_SHALLOW FALSE
+      GIT_SUBMODULES ""
+    )
+    FetchContent_GetProperties(fxsound_upstream)
+    if(NOT fxsound_upstream_POPULATED)
+      FetchContent_Populate(fxsound_upstream)
+    endif()
+
+    # Reuse the exact DSP translation-unit list maintained by FxSound's
+    # DfxDsp Visual Studio project; the virtual audio driver and JUCE GUI
+    # are deliberately not built or required by Fmvst Piano.
+    set(_fxsound_project "${fxsound_upstream_SOURCE_DIR}/dsp/DfxDsp.vcxproj")
+    if(NOT EXISTS "${_fxsound_project}")
+      message(FATAL_ERROR "Pinned FxSound checkout is missing dsp/DfxDsp.vcxproj")
+    endif()
+    file(READ "${_fxsound_project}" _fxsound_vcxproj)
+    string(REGEX MATCHALL "<ClCompile Include=\"[^\"]+\"" _fxsound_source_entries "${_fxsound_vcxproj}")
+    set(FXSOUND_DSP_SOURCES)
+    foreach(_fxsound_entry IN LISTS _fxsound_source_entries)
+      string(REGEX REPLACE "^<ClCompile Include=\"([^\"]+)\"$" "\\1" _fxsound_relative "${_fxsound_entry}")
+      string(REPLACE "\\" "/" _fxsound_relative "${_fxsound_relative}")
+      set(_fxsound_source "${fxsound_upstream_SOURCE_DIR}/dsp/${_fxsound_relative}")
+      if(NOT EXISTS "${_fxsound_source}")
+        message(FATAL_ERROR "FxSound DSP source listed in DfxDsp.vcxproj is missing: ${_fxsound_relative}")
+      endif()
+      list(APPEND FXSOUND_DSP_SOURCES "${_fxsound_source}")
+    endforeach()
+    if(NOT FXSOUND_DSP_SOURCES)
+      message(FATAL_ERROR "Could not read the FxSound DfxDsp source list")
+    endif()
+
+    add_library(fxsound_dsp STATIC ${FXSOUND_DSP_SOURCES})
+    target_include_directories(fxsound_dsp PRIVATE
+      "${fxsound_upstream_SOURCE_DIR}/dsp"
+      "${fxsound_upstream_SOURCE_DIR}/dsp/include"
+      "${fxsound_upstream_SOURCE_DIR}/dsp/ptutil/include"
+      "${fxsound_upstream_SOURCE_DIR}/audiopassthru/include"
+    )
+    target_compile_definitions(fxsound_dsp PRIVATE
+      PT_NON_MFC DSPSOFT_TARGET PT_DSP_BUILD=PT_DSP_DFX _LIB
+      UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+    )
+    target_compile_options(fxsound_dsp PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/W0>
+      $<$<C_COMPILER_ID:MSVC>:/W0>
+    )
+    target_link_libraries(fxsound_dsp PUBLIC winmm ole32 advapi32 uuid)
+    set_target_properties(fxsound_dsp PROPERTIES
+      C_STANDARD 11
+      C_STANDARD_REQUIRED ON
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+
   add_executable(fmvst_standalone WIN32 standalone/windows_app.cpp)
   target_include_directories(fmvst_standalone PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -52,6 +115,13 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
   target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 avrt ole32 propsys uuid)
+  if(FMVST_ENABLE_FXSOUND_DSP)
+    target_include_directories(fmvst_standalone PRIVATE "${fxsound_upstream_SOURCE_DIR}/dsp/include")
+    target_link_libraries(fmvst_standalone PRIVATE fxsound_dsp)
+    target_compile_definitions(fmvst_standalone PRIVATE FMVST_HAS_FXSOUND_DSP=1)
+  else()
+    target_compile_definitions(fmvst_standalone PRIVATE FMVST_HAS_FXSOUND_DSP=0)
+  endif()
   target_compile_options(fmvst_standalone PRIVATE ${FMVST_SIMD_FLAGS})
   if(MSVC)
     set_property(TARGET fmvst_standalone PROPERTY
