@@ -109,9 +109,11 @@ constexpr UINT kFxPowerCheckId = 2211;
 constexpr UINT kFxResetButtonId = 2212;
 constexpr UINT kFxEffectSliderBaseId = 2220;
 constexpr std::array<const wchar_t*, 5> kFxEffectNames = {
-    L"Fidelity", L"Ambience", L"Surround", L"Dynamic Boost", L"Bass Boost"
+    L"Clarity", L"Ambience", L"Surround Sound", L"Dynamic Boost", L"Bass Boost"
 };
-constexpr std::array<int, 5> kFxEffectDefaults = {32, 20, 18, 22, 20};
+// FxSound's effect controls start at zero; the piano output remains neutral
+// until the user raises an effect in the separate control window.
+constexpr std::array<int, 5> kFxEffectDefaults = {0, 0, 0, 0, 0};
 
 enum AudioBackend : int {
     kAudioBackendWinMM = 0,
@@ -1828,13 +1830,26 @@ private:
                 return;
             }
 
+            // Match FxSound's deterministic initialization sequence. The
+            // upstream engine can inherit old EQ bands from the Windows registry,
+            // so clear all 31 possible bands before selecting the default 10-band
+            // layout. The GUI exposes the five FxSound effects, not inherited EQ.
+            fxDsp->powerOn(true);
             fxDsp->eqOn(true);
+            fxDsp->setFilterQ(1.0f);
+            fxDsp->setMasterGain(0.0f);
+            fxDsp->setBalance(0.0f);
+            fxDsp->setNormalization(0.0f);
+            fxDsp->setVolumeLeveling(0.0f);
+            fxDsp->setNumBands(31);
+            for (int band = 0; band < 31; ++band)
+                fxDsp->setEqBandBoostCut(band, 0.0f);
+            fxDsp->setNumBands(10);
             for (size_t i = 0; i < kFxEffectDefaults.size(); ++i) {
                 fxDsp->setEffectValue(static_cast<DfxDsp::Effect>(i),
                     static_cast<float>(kFxEffectDefaults[i]) / 10.0f);
                 fxAppliedValues[i] = kFxEffectDefaults[i];
             }
-            fxDsp->powerOn(true);
 
             // DFX lazily initializes some processing state on its first call.
             // Prime it here so the first real-time buffer avoids setup work.
