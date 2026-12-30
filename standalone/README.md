@@ -16,7 +16,7 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - Adjust Sustain depth from 0–100% for half-pedal control; Space temporarily presses the pedal fully.
 - Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
-- Open the separate **FXSOUND DSP** window from the main header to control Fidelity, Ambience, Surround, Dynamic Boost, and Bass Boost. The power checkbox provides a dry bypass; the enhancer processes the piano's rendered stereo output before it reaches WinMM or WASAPI.
+- Open the separate **FXSOUND DSP** window from the main header to control Clarity (FxSound's Fidelity control), Ambience, Surround Sound, Dynamic Boost, and Bass Boost. The power checkbox provides a dry bypass; the enhancer processes the piano's rendered stereo output before it reaches WinMM or WASAPI.
 
 The standalone build statically includes the pinned FxSound `DfxDsp` processing engine by default. The FxSound JUCE desktop application and virtual audio driver are not included. The standalone ZIP includes the FxSound DSP source subtree, AGPL-3.0 license text, third-party notices, and source revision references. Read those notices before redistributing the combined binary.
 
@@ -48,7 +48,7 @@ The virtual keyboard supports click-and-drag glissando. Its key geometry is prec
 
 The following files are written beside `Fmvst Piano.exe`:
 
-- `AudioRenderCapture_PreOutput.wav` — exact stereo PCM16 samples after piano rendering and before submission to the selected Windows output backend (WinMM or WASAPI).
+- `AudioRenderCapture_PreOutput.wav` — exact stereo PCM16 samples after piano rendering and optional FxSound processing, immediately before submission to the selected Windows output backend (WinMM or WASAPI).
 - `AudioEndpointLoopback.wav` — the selected WASAPI endpoint's shared-mode audio-engine mix when WASAPI is active, or the default Windows multimedia render endpoint when WinMM is active. The native endpoint mix format is preserved. In WASAPI Exclusive mode the piano stream bypasses the shared engine, so this loopback is **not guaranteed to contain the piano**; use the pre-output WAV or a physical capture input to evaluate that path. It is never an analog recording from the physical DAC or speaker output.
 - `AudioAutoTest.csv` — sample rate, frame counts, endpoint format, capture status, note/chord timeline and per-segment PCM peak/RMS/nonzero percentage plus render p95/max milliseconds. The 128-voice held section and its release tail are reported separately.
 - `AudioDiagnostics.csv` — created when the app closes; includes driver/backend identity, negotiated WASAPI format and endpoint buffer, HRESULTs, worker timing, WinMM callback/refill metrics where applicable, queue drops/contention, and MMCSS state. Unicode endpoint names are written as UTF-8 CSV fields.
