@@ -1174,7 +1174,7 @@ private:
                 SS_LEFT, 32, y, 360, 18, 2231 + static_cast<int>(i) * 3);
             fxEffectValueLabels[i] = makeFxChild(L"STATIC", L"",
                 SS_RIGHT, 460, y, 58, 18, 2232 + static_cast<int>(i) * 3);
-            fxEffectTracks[i] = makeFxChild(L"TRACKBAR_CLASS", L"",
+            fxEffectTracks[i] = makeFxChild(TRACKBAR_CLASSW, L"",
                 TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
                 30, y + 20, 490, 28,
                 kFxEffectSliderBaseId + static_cast<int>(i));
