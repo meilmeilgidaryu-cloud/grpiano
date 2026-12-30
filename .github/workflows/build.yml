@@ -147,6 +147,24 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
+          $licenseRoot = Join-Path $packageRoot 'LICENSES'
+          New-Item -ItemType Directory -Path $licenseRoot -Force | Out-Null
+          Copy-Item -LiteralPath 'LICENSES/AGPL-3.0-FxSound.txt' -Destination $licenseRoot
+          $fxSource = 'build/_deps/fxsound_upstream-src'
+          if (!(Test-Path (Join-Path $fxSource 'dsp/DfxDsp.vcxproj'))) {
+            throw 'Pinned FxSound DSP source tree is missing from the standalone package.'
+          }
+          $thirdPartyRoot = Join-Path $packageRoot 'ThirdParty'
+          New-Item -ItemType Directory -Path (Join-Path $thirdPartyRoot 'FxSound/audiopassthru') -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $fxSource 'dsp') -Destination (Join-Path $thirdPartyRoot 'FxSound/dsp') -Recurse
+          Copy-Item -LiteralPath (Join-Path $fxSource 'audiopassthru/include') -Destination (Join-Path $thirdPartyRoot 'FxSound/audiopassthru/include') -Recurse
+          Copy-Item -LiteralPath (Join-Path $fxSource 'LICENSE') -Destination (Join-Path $thirdPartyRoot 'FxSound/LICENSE')
+          @(
+            'Fmvst Piano source commit: https://github.com/meilmeilgidaryu-cloud/grpiano/tree/' + $env:GITHUB_SHA
+            'FxSound source revision: https://github.com/fxsound2/fxsound-app/tree/7d854a228120aaa425f40215816bd79309d27cf9'
+            'The exact FxSound DSP source subtree used for this binary is included in ThirdParty/FxSound.'
+          ) | Set-Content -Encoding utf8 (Join-Path $packageRoot 'SOURCE-CODE.txt')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
 
       - name: Upload standalone Windows app
