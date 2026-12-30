@@ -163,6 +163,8 @@ jobs:
           New-Item -ItemType Directory -Path (Join-Path $thirdPartyRoot 'FxSound/audiopassthru') -Force | Out-Null
           Copy-Item -LiteralPath (Join-Path $fxSource 'dsp') -Destination (Join-Path $thirdPartyRoot 'FxSound/dsp') -Recurse
           Copy-Item -LiteralPath (Join-Path $fxSource 'audiopassthru/include') -Destination (Join-Path $thirdPartyRoot 'FxSound/audiopassthru/include') -Recurse
+          Copy-Item -LiteralPath (Join-Path $fxSource 'audiopassthru/src') -Destination (Join-Path $thirdPartyRoot 'FxSound/audiopassthru/src') -Recurse
+          Copy-Item -LiteralPath (Join-Path $fxSource 'audiopassthru/audiopassthru.vcxproj') -Destination (Join-Path $thirdPartyRoot 'FxSound/audiopassthru/audiopassthru.vcxproj')
           Copy-Item -LiteralPath (Join-Path $fxSource 'LICENSE') -Destination (Join-Path $thirdPartyRoot 'FxSound/LICENSE')
           @(
             'Fmvst Piano source commit: https://github.com/meilmeilgidaryu-cloud/grpiano/tree/' + $env:GITHUB_SHA
