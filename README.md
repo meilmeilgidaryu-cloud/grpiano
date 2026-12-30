@@ -13,11 +13,13 @@ Both Standalone and VST3 support **128 simultaneous voices**. Each independent v
 - Standalone WAV demo
 - Engine, data-restore, installer, and VST3 validator checks
 
+The standalone output stage can optionally integrate the pinned FxSound `DfxDsp` engine. Its controls open in a separate **FXSOUND DSP** window; the five effect controls are applied after piano rendering and before WinMM/WASAPI device submission. The enhancer can be disabled for a true dry bypass. FxSound's JUCE desktop UI and virtual audio driver are not included. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSES/AGPL-3.0-FxSound.txt](LICENSES/AGPL-3.0-FxSound.txt) before redistributing a build with the integration enabled.
+
 CLAP is not part of this project.
 
 ## Standalone Windows app
 
-The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. Its audio row exposes WinMM, WASAPI Shared, and WASAPI Exclusive output paths. The WASAPI implementation uses an event-driven endpoint render client and converts the engine's PCM16 output to a format accepted by the selected 48 kHz stereo endpoint. Direct ASIO output is not enabled in the standalone: the UI explicitly reports that a separately licensed Steinberg SDK integration is required rather than falling back silently. The VST3 itself uses the device/driver selected by its host DAW, so ASIO can be used through an ASIO-capable host. WASAPI endpoint format and stream errors are recorded in `AudioDiagnostics.csv`; hardware validation on multiple physical endpoints remains a release gate. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank.
+The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. The separate FxSound window provides Fidelity, Ambience, Surround, Dynamic Boost, Bass Boost, and an independent power/bypass switch. Those controls update the output DSP on the audio worker rather than calling into the DSP from the UI thread. Its audio row exposes WinMM, WASAPI Shared, and WASAPI Exclusive output paths. The WASAPI implementation uses an event-driven endpoint render client and converts the engine's PCM16 output to a format accepted by the selected 48 kHz stereo endpoint. Direct ASIO output is not enabled in the standalone: the UI explicitly reports that a separately licensed Steinberg SDK integration is required rather than falling back silently. The VST3 itself uses the device/driver selected by its host DAW, so ASIO can be used through an ASIO-capable host. WASAPI endpoint format and stream errors are recorded in `AudioDiagnostics.csv`; hardware validation on multiple physical endpoints remains a release gate. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank.
 
 Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required. Choose the Windows default audio device before launching.
 
@@ -25,7 +27,7 @@ The standalone currently targets Windows x64. The CI runs its headless renderer 
 
 ## Windows build
 
-Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
+Requirements: Visual Studio 2022 C/C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank. On Windows standalone builds, CMake also fetches the pinned FxSound source and builds its DSP library when `FMVST_ENABLE_FXSOUND_DSP=ON` (the default). Keep network access available for these pinned source downloads. Use `-DFMVST_ENABLE_FXSOUND_DSP=OFF` to build the piano without the FxSound library.
 
 ```powershell
 cmake -S . -B build -A x64 -DFMVST_BUILD_VST3=ON
@@ -33,7 +35,7 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `fmvst-piano-windows-vst3` with an installer and uninstaller script.
+The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `fmvst-piano-windows-vst3` with an installer and uninstaller script. CI uses the GitHub-hosted `windows-2022` runner; no `g1` self-hosted runner is configured.
 
 To install from the VST3 artifact, extract the ZIP and run PowerShell as Administrator in the extracted folder:
 
